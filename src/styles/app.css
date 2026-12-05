@@ -2013,16 +2013,6 @@ select:focus-visible {
   cursor: default;
 }
 
-.music-credit {
-  margin: 0;
-  font-size: 0.64rem;
-  color: var(--text-secondary);
-}
-
-.music-credit a {
-  color: var(--accent);
-}
-
 .music-note {
   margin: 0;
   font-size: 0.68rem;

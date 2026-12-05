@@ -150,9 +150,6 @@ export function MusicPanel({ language, variant = 'popover', onEnabledChange }: M
               )}
             </p>
           )}
-          <p class="music-credit">
-            {t(language, 'music.credit')} · <a href="https://treblo.com" target="_blank" rel="noreferrer noopener">treblo.com</a>
-          </p>
         </>
       )}
     </div>
