@@ -25,7 +25,7 @@ A **100% offline, mobile-first, privacy-first** web app to chat with an animated
 ## Adding a Custom `.iki` Character
 1. Open the **Character** panel (tap the character name in the top-left corner).
 2. Use **Load `.iki` file** to import a `@ikijs/format`-compliant model, or **Create character from image (Auto-Rig)** to generate an animated `.iki` from a local PNG/JPG/WebP.
-3. To add a built-in character folder to the app roster without touching TypeScript, follow [docs/ANIME-CHARACTER-WORKFLOW.md](docs/ANIME-CHARACTER-WORKFLOW.md).
+3. To add a new built-in 2.5D character to the app roster (zero TypeScript changes required), run [`scripts/generate_iki_character.py`](scripts/generate_iki_character.py) or simply hand [`docs/ANIME-CHARACTER-WORKFLOW.md`](docs/ANIME-CHARACTER-WORKFLOW.md) to your favorite LLM / coding agent.
 
 ## Development & Verification
 ```bash
