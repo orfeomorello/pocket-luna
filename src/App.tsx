@@ -1,0 +1,2473 @@
+import { Suspense, lazy } from 'preact/compat'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import {
+  inspectComponentsStatus,
+  markLlmModelCached,
+  purgeObsoleteModelCache,
+  removeComponentFromCache,
+  type ComponentDescriptor,
+  type ComponentId,
+} from './ai/componentManager'
+import { ContextAssembler } from './ai/context/contextAssembler'
+import { WorkerLlmBridge } from './ai/context/llmBridge'
+import { MemoryBank, formatMemoryBank } from './ai/context/memoryBank'
+import {
+  DEFAULT_SYSTEM_PROMPT_TEMPLATE,
+  formatCompanionPresenceContext,
+  formatLocalTimeContext,
+  renderSystemPrompt,
+} from './ai/context/prompts'
+import { RollingSummaryManager } from './ai/context/rollingSummary'
+import { TokenCounter } from './ai/context/tokenCounter'
+import { MEMORY_REFRESH_EVERY, type FactCategory, type MemoryFact, type Message } from './ai/context/types'
+import { LlmController, type LlmGenStats } from './ai/llm'
+import {
+  cleanAsrTranscript,
+  normalizeResponse,
+  sanitizeTextForSpeech,
+  type EmotionId,
+} from './ai/responseNormalizer'
+import {
+  buildSelfieFallbackCaption,
+  isAiPhotoRefusal,
+} from './ai/selfieIntent'
+import {
+  chooseLunaMove,
+  createEmptyBoard,
+  evaluateBoard,
+  type TicTacToeBoard,
+  type TicTacToeWinInfo,
+} from './ai/games/ticTacToe'
+import {
+  createDefaultIntentRegistry,
+  type IntentExecutionActions,
+  type IntentRegistry,
+} from './ai/intents'
+import { TtsManager } from './ai/tts'
+import { AmbientSoundEngine } from './audio/ambientSound'
+import { AudioPlaybackManager, type PlaybackState } from './audio/audioPlayback'
+import {
+  computeWaveformFromAudioBuffer,
+  estimateSpeechDuration,
+  generateSpeechCadenceWaveform,
+  resampleTo16kMono,
+} from './audio/waveform'
+import { prepareImageAttachment, type PreparedImageAttachment } from './utils/imageAttachment'
+import { createAutoRiggedIkiModel, parseExternalIkiFile } from './character/autoRig'
+import { createDefaultLunaModel } from './character/defaultCharacter'
+import {
+  getBuiltinCharacterById,
+  getBuiltinCharacters,
+  loadBuiltinCharacterModelJson,
+} from './character/roster'
+import { IkiCharacterAdapter } from './character/ikiPlayer'
+import { LivLivCharacterAdapter } from './character/livlivPlayer'
+import { composeCompanionSelfie } from './character/selfieComposer'
+import type { CharacterAdapter } from './character/types'
+import { CharacterCanvas, resolveTimeOfDay } from './components/CharacterCanvas'
+import { Chat } from './components/Chat'
+import { Header, type CompanionStatus } from './components/Header'
+import { InputBar, MAX_IMAGES_PER_MESSAGE } from './components/InputBar'
+import { OnboardingProgressBar } from './components/OnboardingProgressBar'
+import { TicTacToeWidget } from './components/TicTacToeWidget'
+
+const CharacterModal = lazy(() =>
+  import('./components/CharacterModal').then((m) => ({ default: m.CharacterModal })),
+)
+const MemoryPanel = lazy(() =>
+  import('./components/MemoryPanel').then((m) => ({ default: m.MemoryPanel })),
+)
+const SettingsDrawer = lazy(() =>
+  import('./components/SettingsDrawer').then((m) => ({ default: m.SettingsDrawer })),
+)
+
+const BACKGROUND_VRAM_TRIM_MS = 180_000
+import { db, type DbCharacter, type DbMessage } from './db/database'
+import {
+  clearAllConversations,
+  clearAllData,
+  exportAllData,
+  importAllData,
+  startNewConversation,
+} from './db/exportImport'
+import { OnboardingMachine, type OnboardingState } from './onboarding/onboardingMachine'
+import {
+  BG_AI_POST_EMOTION_DELAY_MS,
+  GPU_COOLDOWN_AFTER_GEN_MS,
+  GPU_COOLDOWN_AFTER_LOAD_MS,
+  GPU_YIELD_BEFORE_INFERENCE_MS,
+  evaluateGpuGovernor,
+  getBackgroundSleepDelayMs,
+  yieldFramesForGpu,
+} from './utils/gpuGovernor'
+import { t } from './utils/i18n'
+import { formatBondContext } from './utils/bond'
+import {
+  loadPreferences,
+  updatePreferences,
+  type UserPreferences,
+} from './utils/preferences'
+import {
+  detectDeviceCapabilities,
+  getNetworkStatus,
+  getStorageEstimate,
+  isStoragePersisted,
+  requestPersistentStorage,
+  type DeviceCapabilities,
+  type StorageEstimateInfo,
+} from './utils/storage'
+
+function triggerDownload(filename: string, content: string, mime = 'application/json'): void {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export function App() {
+  const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences())
+  const [characters, setCharacters] = useState<DbCharacter[]>([])
+  const [activeCharacter, setActiveCharacter] = useState<DbCharacter | null>(null)
+  const [conversationId, setConversationId] = useState<string>('')
+  const [isAnonymousChat, setIsAnonymousChat] = useState(false)
+  const [messages, setMessages] = useState<DbMessage[]>([])
+  const [facts, setFacts] = useState<MemoryFact[]>([])
+  const [streamingText, setStreamingText] = useState('')
+  const [generationPhase, setGenerationPhase] = useState<'idle' | 'thinking' | 'audio'>('idle')
+  const [draft, setDraft] = useState('')
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false)
+  const [pendingImages, setPendingImages] = useState<PreparedImageAttachment[]>([])
+  const [emotion, setEmotion] = useState<EmotionId>('neutral')
+  const [status, setStatus] = useState<CompanionStatus>('downloading')
+  const [globalError, setGlobalError] = useState<string | null>(null)
+
+  const [capabilities, setCapabilities] = useState<DeviceCapabilities | null>(null)
+  const [storage, setStorage] = useState<StorageEstimateInfo>({
+    usage: 0,
+    quota: 0,
+    available: 0,
+    supported: false,
+  })
+  const [persisted, setPersisted] = useState(false)
+  const [components, setComponents] = useState<ComponentDescriptor[]>([])
+  const [cacheEpoch, setCacheEpoch] = useState(1)
+  const [activeDevice, setActiveDevice] = useState<'webgpu' | 'wasm'>('wasm')
+  const [lastGenStats, setLastGenStats] = useState<LlmGenStats | null>(null)
+  const [initialBootPending, setInitialBootPending] = useState(true)
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [isBgAiBusy, setIsBgAiBusy] = useState(false)
+  const [inGpuCooldown, setInGpuCooldown] = useState(false)
+  const [tabHidden, setTabHidden] = useState(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  )
+  const [webglContextLost, setWebglContextLost] = useState(false)
+  const [selfieFlashSeq, setSelfieFlashSeq] = useState(0)
+  const [isModelSleeping, setIsModelSleeping] = useState(false)
+  const [focusTimer, setFocusTimer] = useState<{
+    endsAt: number
+    remainingSec: number
+    label: string
+  } | null>(null)
+  const [trisOpen, setTrisOpen] = useState(false)
+  const [trisBoard, setTrisBoard] = useState<TicTacToeBoard>(() => createEmptyBoard())
+  const [trisWinInfo, setTrisWinInfo] = useState<TicTacToeWinInfo | null>(null)
+  const [trisLunaThinking, setTrisLunaThinking] = useState(false)
+  const [trisScore, setTrisScore] = useState({ user: 0, luna: 0 })
+  const trisMoveTimerRef = useRef<number | null>(null)
+
+  const [memoryOpen, setMemoryOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState<'base' | 'components' | 'advanced'>('base')
+  const [characterModalOpen, setCharacterModalOpen] = useState(false)
+
+  // Core singletons
+  const llmRef = useRef<LlmController | null>(null)
+  const ttsRef = useRef<TtsManager | null>(null)
+  const playbackRef = useRef<AudioPlaybackManager | null>(null)
+  const onboardingRef = useRef<OnboardingMachine | null>(null)
+  const tokenCounterRef = useRef<TokenCounter | null>(null)
+  const memoryBankRef = useRef<MemoryBank | null>(null)
+  const summaryMgrRef = useRef<RollingSummaryManager | null>(null)
+  const assemblerRef = useRef<ContextAssembler | null>(null)
+  const intentRegistryRef = useRef<IntentRegistry | null>(null)
+  const ambientSoundRef = useRef<AmbientSoundEngine | null>(null)
+  const activeRequestIdRef = useRef<string | null>(null)
+  const userTurnCounterRef = useRef(0)
+  const speechTimerRef = useRef<number | null>(null)
+  const activeSpeechMsgIdRef = useRef<string | null>(null)
+  const ephemeralAudioBlobsRef = useRef<Map<string, Blob>>(new Map())
+  const gpuCooldownTimerRef = useRef<number | null>(null)
+  const bgAiTimerRef = useRef<number | null>(null)
+  const bgAiTokenRef = useRef(0)
+  const bgAiQueueRef = useRef<Array<() => Promise<void>>>([])
+  const bgAiVisibleListenerRef = useRef<(() => void) | null>(null)
+  const activeBgTasksRef = useRef(0)
+  const isModelSleepingRef = useRef(false)
+  isModelSleepingRef.current = isModelSleeping
+  const wakePromiseRef = useRef<Promise<boolean> | null>(null)
+
+  if (!llmRef.current) llmRef.current = new LlmController()
+  if (!ttsRef.current) ttsRef.current = new TtsManager()
+  if (!playbackRef.current) playbackRef.current = new AudioPlaybackManager()
+  if (!onboardingRef.current) onboardingRef.current = new OnboardingMachine()
+  if (!tokenCounterRef.current) tokenCounterRef.current = new TokenCounter()
+  if (!memoryBankRef.current) memoryBankRef.current = new MemoryBank(db)
+  if (!summaryMgrRef.current) summaryMgrRef.current = new RollingSummaryManager(db, tokenCounterRef.current)
+  if (!intentRegistryRef.current) intentRegistryRef.current = createDefaultIntentRegistry()
+  if (!ambientSoundRef.current) ambientSoundRef.current = new AmbientSoundEngine()
+  if (!assemblerRef.current) {
+    assemblerRef.current = new ContextAssembler(tokenCounterRef.current, {
+      budgetTokens: prefs.contextBudgetTokens,
+      keepRecentMessages: prefs.keepRecentMessages,
+      compactThreshold: prefs.compactThreshold,
+      createCache: () => ({
+        dispose: async () => {
+          await llmRef.current?.disposeCache()
+        },
+      }),
+    })
+  }
+
+  const [onboardingState, setOnboardingState] = useState<OnboardingState>(() =>
+    onboardingRef.current!.getState(),
+  )
+  const [playbackState, setPlaybackState] = useState<PlaybackState>(() =>
+    playbackRef.current!.getState(),
+  )
+
+  const characterAdapter = useMemo<CharacterAdapter>(() => {
+    return prefs.characterEngine === 'livliv'
+      ? new LivLivCharacterAdapter()
+      : new IkiCharacterAdapter()
+  }, [prefs.characterEngine])
+
+  const willUseWebGpu = useMemo(() => {
+    if (prefs.preferredDevice === 'wasm') return false
+    if (prefs.preferredDevice === 'webgpu') return true
+    return capabilities?.hasWebGPU ?? true
+  }, [capabilities?.hasWebGPU, prefs.preferredDevice])
+
+  const constrainedDevice = useMemo(() => {
+    if (!capabilities) return false
+    const realMobileUa =
+      typeof navigator !== 'undefined' &&
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+    return (
+      realMobileUa &&
+      capabilities.deviceMemoryGb !== null &&
+      capabilities.deviceMemoryGb <= 2
+    )
+  }, [capabilities])
+
+  const gpuDecision = useMemo(
+    () =>
+      evaluateGpuGovernor({
+        tabHidden,
+        webglContextLost,
+        initialBootPending,
+        llmLoadPhase: onboardingState.phaseLabel,
+        isGenerating,
+        isBgAiBusy,
+        activeDevice,
+        willUseWebGpu,
+        inCooldown: inGpuCooldown,
+        constrainedDevice,
+      }),
+    [
+      activeDevice,
+      constrainedDevice,
+      inGpuCooldown,
+      initialBootPending,
+      isBgAiBusy,
+      isGenerating,
+      onboardingState.phaseLabel,
+      tabHidden,
+      webglContextLost,
+      willUseWebGpu,
+    ],
+  )
+
+  const triggerGpuCooldown = useCallback((durationMs: number) => {
+    if (gpuCooldownTimerRef.current !== null) {
+      window.clearTimeout(gpuCooldownTimerRef.current)
+    }
+    setInGpuCooldown(true)
+    gpuCooldownTimerRef.current = window.setTimeout(() => {
+      gpuCooldownTimerRef.current = null
+      setInGpuCooldown(false)
+    }, durationMs)
+  }, [])
+
+  const runBackgroundAiTask = useCallback(
+    async (task: () => Promise<void>) => {
+      activeBgTasksRef.current += 1
+      setIsBgAiBusy(true)
+      try {
+        if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
+          characterAdapter.setPerformanceMode?.('eco', { targetFps: 18, autonomousIdle: false })
+        }
+        await task()
+      } finally {
+        activeBgTasksRef.current = Math.max(0, activeBgTasksRef.current - 1)
+        if (activeBgTasksRef.current === 0) {
+          setIsBgAiBusy(false)
+          triggerGpuCooldown(GPU_COOLDOWN_AFTER_GEN_MS)
+        }
+      }
+    },
+    [activeDevice, characterAdapter, constrainedDevice, triggerGpuCooldown, willUseWebGpu],
+  )
+
+  const cancelDeferredBackgroundAi = useCallback(() => {
+    bgAiTokenRef.current += 1
+    bgAiQueueRef.current = []
+    if (bgAiTimerRef.current !== null) {
+      window.clearTimeout(bgAiTimerRef.current)
+      bgAiTimerRef.current = null
+    }
+    if (bgAiVisibleListenerRef.current && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', bgAiVisibleListenerRef.current)
+      bgAiVisibleListenerRef.current = null
+    }
+  }, [])
+
+  const scheduleDeferredBackgroundAi = useCallback(
+    (task: () => Promise<void>, delayMs = BG_AI_POST_EMOTION_DELAY_MS) => {
+      bgAiQueueRef.current.push(task)
+      if (bgAiTimerRef.current !== null) return
+      const token = bgAiTokenRef.current
+      const attempt = () => {
+        if (bgAiTokenRef.current !== token) {
+          bgAiTimerRef.current = null
+          return
+        }
+        // Never run background WebGPU tasks while the tab/app is hidden on mobile
+        if (typeof document !== 'undefined' && document.hidden) {
+          bgAiTimerRef.current = null
+          if (!bgAiVisibleListenerRef.current) {
+            const onVis = () => {
+              if (document.hidden) return
+              document.removeEventListener('visibilitychange', onVis)
+              bgAiVisibleListenerRef.current = null
+              if (bgAiTokenRef.current === token && bgAiTimerRef.current === null) {
+                bgAiTimerRef.current = window.setTimeout(attempt, 1500)
+              }
+            }
+            bgAiVisibleListenerRef.current = onVis
+            document.addEventListener('visibilitychange', onVis)
+          }
+          return
+        }
+        // Do not compete with an active user turn or live speech playback
+        if (activeRequestIdRef.current !== null) {
+          bgAiTimerRef.current = null
+          return
+        }
+        if (activeSpeechMsgIdRef.current !== null || playbackRef.current?.getState().isPlaying) {
+          bgAiTimerRef.current = window.setTimeout(attempt, 1200)
+          return
+        }
+        bgAiTimerRef.current = null
+        const jobs = bgAiQueueRef.current.splice(0, bgAiQueueRef.current.length)
+        if (jobs.length === 0) return
+        void runBackgroundAiTask(async () => {
+          for (const job of jobs) {
+            if (bgAiTokenRef.current !== token || activeRequestIdRef.current !== null) break
+            await job().catch(() => undefined)
+          }
+        }).catch(() => undefined)
+      }
+      bgAiTimerRef.current = window.setTimeout(attempt, delayMs)
+    },
+    [runBackgroundAiTask],
+  )
+
+  // Pause rendering automatically when browser tab is backgrounded
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const onVisibilityChange = () => setTabHidden(document.hidden)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (gpuCooldownTimerRef.current !== null) {
+        window.clearTimeout(gpuCooldownTimerRef.current)
+      }
+      cancelDeferredBackgroundAi()
+    }
+  }, [cancelDeferredBackgroundAi])
+
+  // Keep ContextAssembler aligned live when the user tunes Advanced context settings
+  useEffect(() => {
+    assemblerRef.current?.updateConfig({
+      budgetTokens: prefs.contextBudgetTokens,
+      keepRecentMessages: prefs.keepRecentMessages,
+      compactThreshold: prefs.compactThreshold,
+    })
+  }, [prefs.compactThreshold, prefs.contextBudgetTokens, prefs.keepRecentMessages])
+
+  // Apply theme to document root
+  useEffect(() => {
+    if (prefs.theme === 'auto') {
+      document.documentElement.removeAttribute('data-theme')
+    } else {
+      document.documentElement.setAttribute('data-theme', prefs.theme)
+    }
+  }, [prefs.theme])
+
+  // Global unhandledrejection protection (§15.8)
+  useEffect(() => {
+    const onRejection = (e: PromiseRejectionEvent) => {
+      const msg = e.reason instanceof Error ? e.reason.message : String(e.reason ?? 'Errore imprevisto')
+      setGlobalError(msg)
+    }
+    window.addEventListener('unhandledrejection', onRejection)
+    return () => window.removeEventListener('unhandledrejection', onRejection)
+  }, [])
+
+  // Subscribe to onboarding & audio playback + wire lip-sync
+  useEffect(() => {
+    const unsubOnboarding = onboardingRef.current!.subscribe(setOnboardingState)
+    const unsubPlayback = playbackRef.current!.subscribe(setPlaybackState)
+    const unsubMouth = playbackRef.current!.onMouthOpen((val) => {
+      characterAdapter.setMouthOpen(val)
+    })
+    playbackRef.current!.setVolume(prefs.volume)
+    return () => {
+      unsubOnboarding()
+      unsubPlayback()
+      unsubMouth()
+    }
+  }, [characterAdapter, prefs.volume])
+
+  // Drive live character anticipation & autonomous presence from current UI activity
+  useEffect(() => {
+    const nextActivity = isRecordingVoice
+      ? 'recording'
+      : status === 'thinking' || generationPhase !== 'idle'
+        ? 'thinking'
+        : status === 'speaking' || playbackState.isPlaying
+          ? 'speaking'
+          : draft.trim().length > 0
+            ? 'typing'
+            : 'idle'
+    characterAdapter.setActivityState?.(nextActivity)
+  }, [characterAdapter, draft, generationPhase, isRecordingVoice, playbackState.isPlaying, status])
+
+  useEffect(() => {
+    if (draft.trim().length > 0) {
+      const progressX = ((draft.length % 44) / 44) * 0.64 - 0.32
+      characterAdapter.setTypingCue?.(progressX)
+    }
+  }, [characterAdapter, draft])
+
+  const refreshComponentsAndStorage = useCallback(async () => {
+    const [comps, est, isPers] = await Promise.all([
+      inspectComponentsStatus(),
+      getStorageEstimate(),
+      isStoragePersisted(),
+    ])
+    setComponents(comps)
+    setStorage(est)
+    setPersisted(isPers)
+  }, [])
+
+  const appendMessage = useCallback(
+    async (
+      convId: string,
+      msg: Omit<DbMessage, 'id' | 'conversationId' | 'createdAt' | 'archived'> & { archived?: boolean },
+    ): Promise<DbMessage> => {
+      const full: DbMessage = {
+        id: crypto.randomUUID(),
+        conversationId: convId,
+        archived: msg.archived ?? false,
+        createdAt: Date.now(),
+        ...msg,
+      }
+      if (!isAnonymousChat) {
+        await db.messages.put(full)
+      }
+      setMessages((prev) => [...prev, full])
+      return full
+    },
+    [isAnonymousChat],
+  )
+
+  const stopSpeechPlayback = useCallback(() => {
+    if (speechTimerRef.current !== null) {
+      cancelAnimationFrame(speechTimerRef.current)
+      speechTimerRef.current = null
+    }
+    if (activeSpeechMsgIdRef.current) {
+      activeSpeechMsgIdRef.current = null
+      ttsRef.current?.stop()
+      characterAdapter.setMouthOpen(0)
+      setPlaybackState({ activeMessageId: null, isPlaying: false, currentTime: 0, duration: 0 })
+      setStatus(onboardingRef.current?.getState().degradedMode ? 'degraded' : 'ready')
+    }
+  }, [characterAdapter])
+
+  const startSpeechPlayback = useCallback(
+    async (msg: DbMessage, startRatio = 0) => {
+      const rawText = msg.transcript || msg.content
+      const cleanSpeechText = sanitizeTextForSpeech(rawText)
+      if (!cleanSpeechText) return
+
+      if (speechTimerRef.current !== null) {
+        cancelAnimationFrame(speechTimerRef.current)
+        speechTimerRef.current = null
+      }
+      playbackRef.current?.stop()
+      if (!ttsRef.current?.webSpeech.isReady()) {
+        try {
+          await ttsRef.current?.webSpeech.load()
+        } catch {
+          return
+        }
+      }
+
+      const duration = Math.max(
+        0.8,
+        msg.audioDuration ?? estimateSpeechDuration(cleanSpeechText, prefs.speed),
+      )
+      const clampedStart = Math.max(0, Math.min(0.95, startRatio))
+      const baseSeconds = clampedStart * duration
+      const myMsgId = msg.id
+      activeSpeechMsgIdRef.current = myMsgId
+      setStatus('speaking')
+
+      let speechStarted = false
+      let speechStartMs = performance.now()
+      let lastRatio = clampedStart
+      let lastEmitMs = 0
+
+      setPlaybackState({
+        activeMessageId: myMsgId,
+        isPlaying: true,
+        currentTime: baseSeconds,
+        duration,
+      })
+
+      const tickProgress = (now: number) => {
+        if (activeSpeechMsgIdRef.current !== myMsgId) return
+        const elapsedSec = speechStarted ? Math.max(0, (now - speechStartMs) / 1000) : 0
+        const timeRatio = Math.min(0.985, (baseSeconds + elapsedSec) / duration)
+        // Smooth monotonic progression combining wall-clock time and real word boundaries
+        if (timeRatio > lastRatio) {
+          lastRatio = lastRatio + (timeRatio - lastRatio) * 0.35
+        }
+        if (now - lastEmitMs >= 33) {
+          lastEmitMs = now
+          setPlaybackState({
+            activeMessageId: myMsgId,
+            isPlaying: true,
+            currentTime: Math.min(duration, lastRatio * duration),
+            duration,
+          })
+        }
+        speechTimerRef.current = requestAnimationFrame(tickProgress)
+      }
+      speechTimerRef.current = requestAnimationFrame(tickProgress)
+
+      void ttsRef.current!.webSpeech
+        .speak(
+          cleanSpeechText,
+          {
+            voice: prefs.voice,
+            speed: prefs.speed,
+            pitch: prefs.pitch,
+            emotion: msg.emotion,
+            language: prefs.language,
+            startRatio: clampedStart,
+          },
+          {
+            onStart: () => {
+              if (activeSpeechMsgIdRef.current !== myMsgId) return
+              speechStarted = true
+              speechStartMs = performance.now()
+            },
+            onProgress: (ratio) => {
+              if (activeSpeechMsgIdRef.current !== myMsgId) return
+              if (!speechStarted) {
+                speechStarted = true
+                speechStartMs = performance.now()
+              }
+              if (ratio > lastRatio) {
+                lastRatio = Math.min(1, ratio)
+              }
+            },
+            onMouthPulse: (val) => {
+              if (activeSpeechMsgIdRef.current === myMsgId) {
+                characterAdapter.setMouthOpen(val)
+              }
+            },
+          },
+        )
+        .then((res) => {
+          if (res.cancelled) return
+          if (activeSpeechMsgIdRef.current === myMsgId) {
+            stopSpeechPlayback()
+          }
+        })
+    },
+    [characterAdapter, prefs.language, prefs.pitch, prefs.speed, prefs.voice, stopSpeechPlayback],
+  )
+
+  const prepareVoiceReplyBubble = useCallback(
+    async (msg: DbMessage, textForSpeech: string, autoPlay: boolean) => {
+      // Speech-backed WhatsApp/Telegram voice bubble (plays via WebSpeechTtsEngine on ▶ click)
+      const cleanForSpeech = sanitizeTextForSpeech(textForSpeech) || textForSpeech
+      const durationEst = estimateSpeechDuration(cleanForSpeech, prefs.speed)
+      const cadenceWave = generateSpeechCadenceWaveform(cleanForSpeech, 32)
+      if (!isAnonymousChat) {
+        await db.messages.update(msg.id, {
+          content: '',
+          transcript: cleanForSpeech,
+          isVoiceMessage: true,
+          audioDuration: durationEst,
+          waveform: cadenceWave,
+        })
+      }
+      const updatedMsg: DbMessage = {
+        ...msg,
+        content: '',
+        transcript: cleanForSpeech,
+        isVoiceMessage: true,
+        audioDuration: durationEst,
+        waveform: cadenceWave,
+      }
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? updatedMsg : m)))
+      if (autoPlay) {
+        void startSpeechPlayback(updatedMsg, 0)
+      }
+    },
+    [isAnonymousChat, prefs.speed, startSpeechPlayback],
+  )
+
+  const startLlmDownload = useCallback(
+    async (
+      convId: string,
+      deviceOverride?: 'webgpu' | 'wasm',
+      opts?: { isCachedBoot?: boolean; isWakeFromSleep?: boolean },
+    ) => {
+      const llm = llmRef.current!
+      const machine = onboardingRef.current!
+      // Always read fresh preferences so model switches / light-model recovery take effect immediately
+      const currentPrefs = loadPreferences()
+      const caps = capabilities ?? (await detectDeviceCapabilities())
+      const chosenDevice: 'webgpu' | 'wasm' =
+        deviceOverride ??
+        (currentPrefs.preferredDevice === 'auto'
+          ? caps.hasWebGPU
+            ? 'webgpu'
+            : 'wasm'
+          : currentPrefs.preferredDevice)
+
+      const isFirstOnboarding = !currentPrefs.onboardingCompleted
+      const lang = currentPrefs.language
+
+      setStatus('downloading')
+      // Yield WebGL2 cleanly before WebGPU allocates VRAM & compiles ONNX compute shaders.
+      // On initial cached boot WebGL2 is not even mounted yet, so start loading immediately without waiting on rAF!
+      characterAdapter.setPerformanceMode?.('suspended')
+      if (!opts?.isCachedBoot || opts?.isWakeFromSleep) {
+        await yieldFramesForGpu(GPU_YIELD_BEFORE_INFERENCE_MS)
+      }
+
+      let clearedInitialBootForNetwork = false
+      try {
+        await llm.load({
+          modelId: currentPrefs.llmModelId,
+          dtype: currentPrefs.llmDtype,
+          device: chosenDevice,
+          onProgress: (p) => {
+            if (p.phase === 'downloading' || p.phase === 'loading_cache' || p.phase === 'loading_onnx') {
+              if (
+                p.phase === 'downloading' &&
+                !opts?.isCachedBoot &&
+                !clearedInitialBootForNetwork
+              ) {
+                clearedInitialBootForNetwork = true
+                setInitialBootPending(false)
+              }
+              machine.updateDownloadProgress(
+                p.percent,
+                p.loadedBytes,
+                p.totalBytes,
+                p.phase,
+                isFirstOnboarding ? t(lang, 'onboarding.stage.brain') : null,
+              )
+            }
+          },
+        })
+        markLlmModelCached(currentPrefs.llmModelId, currentPrefs.llmDtype)
+        setActiveDevice(llm.getActiveDevice())
+        machine.markSttReady(true)
+
+        const act4 = machine.markLlmReady()
+        isModelSleepingRef.current = false
+        setIsModelSleeping(false)
+        updatePreferences({ onboardingCompleted: true })
+        setStatus('ready')
+
+        // Let WebGPU shader compilation & buffer uploads drain before mounting/resuming WebGL2
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, GPU_COOLDOWN_AFTER_LOAD_MS)
+        })
+        setInitialBootPending(false)
+        triggerGpuCooldown(GPU_COOLDOWN_AFTER_GEN_MS)
+        await refreshComponentsAndStorage()
+
+        if (act4) {
+          setEmotion('smile')
+          await appendMessage(convId, {
+            role: 'assistant',
+            content: t(lang, 'onboarding.msg.allReady'),
+            emotion: 'smile',
+            isOnboarding: true,
+          })
+        }
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err)
+        const msg = rawMsg.toLowerCase()
+        if (msg.includes('quota') || msg.includes('space')) {
+          machine.setError('space', rawMsg)
+        } else if (!navigator.onLine || msg.includes('fetch') || msg.includes('network')) {
+          machine.setError('network', rawMsg)
+        } else {
+          machine.setError('interrupted', rawMsg)
+        }
+        setInitialBootPending(false)
+        setStatus('degraded')
+      }
+    },
+    [appendMessage, capabilities, characterAdapter, refreshComponentsAndStorage, triggerGpuCooldown],
+  )
+
+  const sleepModel = useCallback(
+    async (opts?: { immediate?: boolean }) => {
+      if (!llmRef.current?.isReady() || activeRequestIdRef.current !== null) return
+      cancelDeferredBackgroundAi()
+      stopSpeechPlayback()
+      isModelSleepingRef.current = true
+      setIsModelSleeping(true)
+      setStatus('sleeping')
+      setEmotion('sleepy')
+      onboardingRef.current?.markSleeping()
+      await llmRef.current?.sleep({ immediate: opts?.immediate })
+    },
+    [cancelDeferredBackgroundAi, stopSpeechPlayback],
+  )
+
+  const wakeModel = useCallback(async (): Promise<boolean> => {
+    if (llmRef.current?.isReady()) {
+      isModelSleepingRef.current = false
+      setIsModelSleeping(false)
+      return true
+    }
+    if (wakePromiseRef.current) return wakePromiseRef.current
+    if (!conversationId) return false
+    const promise = (async () => {
+      try {
+        isModelSleepingRef.current = false
+        setIsModelSleeping(false)
+        onboardingRef.current?.resumeAlreadyCached()
+        await startLlmDownload(conversationId, undefined, { isWakeFromSleep: true })
+        return Boolean(llmRef.current?.isReady())
+      } finally {
+        wakePromiseRef.current = null
+      }
+    })()
+    wakePromiseRef.current = promise
+    return promise
+  }, [conversationId, startLlmDownload])
+
+  // Configurable background memory management: on mobile defaults to 60s auto-sleep
+  // (terminating the worker to free ~3.5 GB of pinned WebGPU + WASM RAM), while desktop keeps alive.
+  useEffect(() => {
+    if (!tabHidden || !onboardingState.llmReady || isGenerating || isBgAiBusy) return
+    const sleepDelayMs = getBackgroundSleepDelayMs(prefs.backgroundMemoryMode)
+
+    if (sleepDelayMs === null) {
+      const timer = window.setTimeout(() => {
+        if (document.hidden && !activeRequestIdRef.current) {
+          void llmRef.current?.disposeCache().catch(() => undefined)
+        }
+      }, BACKGROUND_VRAM_TRIM_MS)
+      return () => window.clearTimeout(timer)
+    }
+
+    if (sleepDelayMs === 0) {
+      void sleepModel({ immediate: true })
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      if (document.hidden && !activeRequestIdRef.current) {
+        void sleepModel()
+      }
+    }, sleepDelayMs)
+
+    const onFreeze = () => {
+      if (document.hidden && !activeRequestIdRef.current) {
+        void sleepModel({ immediate: true })
+      }
+    }
+    document.addEventListener('freeze', onFreeze)
+
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('freeze', onFreeze)
+    }
+  }, [
+    isBgAiBusy,
+    isGenerating,
+    onboardingState.llmReady,
+    prefs.backgroundMemoryMode,
+    sleepModel,
+    tabHidden,
+  ])
+
+  // Initial startup sequence (§5.5 & §15.5)
+  useEffect(() => {
+    let mounted = true
+    const init = async () => {
+      const [persistedOk, caps] = await Promise.all([
+        requestPersistentStorage(),
+        detectDeviceCapabilities(),
+      ])
+      if (!mounted) return
+      setPersisted(persistedOk)
+      setCapabilities(caps)
+
+      // Automatically discover & sync all built-in character folders from `public/characters/*/`
+      // (lazily hydrating `.iki` JSON only for the active character so startup stays lightweight).
+      const builtins = getBuiltinCharacters()
+      let allChars = await db.characters.toArray()
+      const nowMs = Date.now()
+      for (const entry of builtins) {
+        if (!allChars.some((c) => c.id === entry.id)) {
+          const seeded: DbCharacter = {
+            id: entry.id,
+            name: entry.name,
+            age: entry.age,
+            engine: 'iki',
+            systemPrompt: entry.systemPrompt,
+            voice: entry.voice,
+            speed: entry.speed,
+            pitch: entry.pitch,
+            modelJson: '',
+            isBuiltin: true,
+            createdAt: nowMs,
+            updatedAt: nowMs,
+          }
+          await db.characters.put(seeded)
+          allChars.push(seeded)
+        }
+      }
+
+      if (allChars.length === 0) {
+        const lunaModel = await createDefaultLunaModel('Luna')
+        const defaultChar: DbCharacter = {
+          id: 'luna-default',
+          name: 'Luna',
+          age: 22,
+          engine: 'iki',
+          systemPrompt: DEFAULT_SYSTEM_PROMPT_TEMPLATE,
+          voice: 'chiara',
+          speed: 1.0,
+          pitch: 1.0,
+          modelJson: JSON.stringify(lunaModel),
+          isBuiltin: true,
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        }
+        await db.characters.put(defaultChar)
+        allChars = [defaultChar]
+      }
+
+      let active = allChars.find((c) => c.id === prefs.activeCharacterId) ?? allChars[0] ?? null
+      if (active) {
+        const builtinEntry = getBuiltinCharacterById(active.id)
+        if (
+          builtinEntry &&
+          (!active.modelJson || !active.modelJson.includes(builtinEntry.rigVersion))
+        ) {
+          const hydratedJson = await loadBuiltinCharacterModelJson(builtinEntry, active.name)
+          const upgraded: DbCharacter = {
+            ...active,
+            modelJson: hydratedJson,
+            updatedAt: Date.now(),
+          }
+          await db.characters.put(upgraded)
+          active = upgraded
+          allChars = allChars.map((c) => (c.id === upgraded.id ? upgraded : c))
+        }
+      }
+
+      setCharacters(allChars)
+      setActiveCharacter(active)
+
+      // Load active conversation or create one
+      const convs = await db.conversations.orderBy('updatedAt').reverse().toArray()
+      let conv = convs[0]
+      if (!conv) {
+        conv = await startNewConversation(db, active?.id ?? 'luna-default', 'Chat con Luna')
+      }
+      setConversationId(conv.id)
+
+      const existingMessages = await db.messages
+        .where('conversationId')
+        .equals(conv.id)
+        .sortBy('createdAt')
+      setMessages(existingMessages)
+
+      const activeFacts = await memoryBankRef.current!.getActive()
+      setFacts(activeFacts)
+
+      // Initialize lightweight WebSpeech fallback for degraded mode
+      const ttsEngine = await ttsRef.current!.init()
+      if (ttsEngine) {
+        onboardingRef.current!.markTtsReady()
+      }
+
+      try {
+        await purgeObsoleteModelCache(prefs.llmModelId, prefs.llmDtype)
+      } catch {
+        // Ignore OPFS cleanup errors so startup is never blocked
+      }
+
+      const compStatus = await inspectComponentsStatus()
+      setComponents(compStatus)
+      const llmComp = compStatus.find((c) => c.id === 'gemma4-e2b')
+      if (llmComp?.status === 'downloaded') {
+        onboardingRef.current!.markSttReady(true)
+      }
+
+      const net = getNetworkStatus()
+      if (llmComp?.status === 'downloaded') {
+        onboardingRef.current!.resumeAlreadyCached()
+        if (existingMessages.length === 0) {
+          const nameFact = activeFacts.find((f) => f.key === 'name')?.value
+          const welcomeText = nameFact
+            ? t(prefs.language, 'onboarding.welcomeBackWithName', { name: nameFact })
+            : t(prefs.language, 'onboarding.welcomeBack')
+          await appendMessage(conv.id, {
+            role: 'assistant',
+            content: welcomeText,
+            emotion: 'smile',
+            isOnboarding: true,
+          })
+          setEmotion('smile')
+        }
+        await startLlmDownload(conv.id, undefined, { isCachedBoot: true })
+      } else if (existingMessages.length === 0) {
+        const steps = onboardingRef.current!.startFresh()
+        for (const step of steps) {
+          await appendMessage(conv.id, {
+            role: 'assistant',
+            content: step.text,
+            emotion: step.emotion,
+            isOnboarding: true,
+          })
+        }
+        if (!caps.hasWebGPU) {
+          await appendMessage(conv.id, {
+            role: 'assistant',
+            content: t(prefs.language, 'onboarding.error.noWebGpu'),
+            emotion: 'neutral',
+            isOnboarding: true,
+          })
+        }
+        setEmotion(steps[0]?.emotion ?? 'surprised')
+
+        if (net.isMetered && !prefs.meteredDownloadAllowed) {
+          onboardingRef.current!.setMeteredPromptPending(true)
+          setInitialBootPending(false)
+          setStatus('downloading')
+        } else {
+          await startLlmDownload(conv.id, undefined, { isCachedBoot: false })
+        }
+      } else {
+        if (net.isMetered && !prefs.meteredDownloadAllowed) {
+          onboardingRef.current!.setMeteredPromptPending(true)
+          setInitialBootPending(false)
+        } else {
+          await startLlmDownload(conv.id, undefined, { isCachedBoot: false })
+        }
+      }
+
+      await refreshComponentsAndStorage()
+    }
+
+    void init()
+    return () => {
+      mounted = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const handleUpdatePrefs = useCallback((patch: Partial<UserPreferences>) => {
+    const next = updatePreferences(patch)
+    setPrefs(next)
+  }, [])
+
+  const addBondPoints = useCallback(
+    (delta: number) => {
+      if (isAnonymousChat || delta <= 0) return
+      setPrefs((prev) => {
+        const nextPoints = Math.min(999, (prev.bondPoints ?? 0) + delta)
+        return updatePreferences({ bondPoints: nextPoints })
+      })
+    },
+    [isAnonymousChat],
+  )
+
+  // Keep procedural ambient sound engine synced with user choice, volume, and tab visibility
+  useEffect(() => {
+    ambientSoundRef.current?.setVolume(Math.min(0.32, prefs.volume * 0.28))
+  }, [prefs.volume])
+
+  useEffect(() => {
+    ambientSoundRef.current?.setMode(prefs.ambientSound)
+  }, [prefs.ambientSound])
+
+  useEffect(() => {
+    ambientSoundRef.current?.setTabHidden(tabHidden)
+  }, [tabHidden])
+
+  useEffect(() => {
+    return () => {
+      ambientSoundRef.current?.destroy()
+    }
+  }, [])
+
+  const startFocusTimer = useCallback((durationSec: number, label: string) => {
+    const safeSec = Math.max(5, Math.min(3 * 3600, Math.round(durationSec)))
+    setFocusTimer({
+      endsAt: Date.now() + safeSec * 1000,
+      remainingSec: safeSec,
+      label: label.trim(),
+    })
+  }, [])
+
+  const stopFocusTimer = useCallback(() => {
+    setFocusTimer(null)
+  }, [])
+
+  const resetTicTacToe = useCallback(() => {
+    if (trisMoveTimerRef.current !== null) {
+      window.clearTimeout(trisMoveTimerRef.current)
+      trisMoveTimerRef.current = null
+    }
+    setTrisBoard(createEmptyBoard())
+    setTrisWinInfo(null)
+    setTrisLunaThinking(false)
+  }, [])
+
+  const openTicTacToe = useCallback(() => {
+    resetTicTacToe()
+    setTrisOpen(true)
+  }, [resetTicTacToe])
+
+  const closeTicTacToe = useCallback(() => {
+    if (trisMoveTimerRef.current !== null) {
+      window.clearTimeout(trisMoveTimerRef.current)
+      trisMoveTimerRef.current = null
+    }
+    setTrisOpen(false)
+    setTrisLunaThinking(false)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (trisMoveTimerRef.current !== null) {
+        window.clearTimeout(trisMoveTimerRef.current)
+      }
+    }
+  }, [])
+
+  const finishTrisRound = useCallback(
+    (result: TicTacToeWinInfo) => {
+      setTrisWinInfo(result)
+      setTrisLunaThinking(false)
+      if (result.winner === 'X') {
+        setTrisScore((s) => ({ ...s, user: s.user + 1 }))
+      } else if (result.winner === 'O') {
+        setTrisScore((s) => ({ ...s, luna: s.luna + 1 }))
+      }
+      const nextEmotion: EmotionId =
+        result.winner === 'X' ? 'puffed' : result.winner === 'O' ? 'smug' : 'laugh'
+      setEmotion(nextEmotion)
+      characterAdapter.playExpression(nextEmotion)
+      addBondPoints(3)
+      if (conversationId) {
+        const msgKey =
+          result.winner === 'X'
+            ? 'tris.chatUserWon'
+            : result.winner === 'O'
+              ? 'tris.chatLunaWon'
+              : 'tris.chatDraw'
+        const text = t(prefs.language, msgKey)
+        const shouldSpeak = prefs.voiceReplyMode === 'always'
+        void appendMessage(conversationId, {
+          role: 'assistant',
+          content: shouldSpeak ? '' : text,
+          rawContent: `${text} [${nextEmotion}]`,
+          transcript: shouldSpeak ? text : undefined,
+          isVoiceMessage: shouldSpeak,
+          emotion: nextEmotion,
+        }).then((saved) => {
+          if (shouldSpeak) {
+            void prepareVoiceReplyBubble(saved, text, prefs.autoPlayVoiceReplies)
+          }
+        })
+      }
+    },
+    [
+      addBondPoints,
+      appendMessage,
+      characterAdapter,
+      conversationId,
+      prefs.autoPlayVoiceReplies,
+      prefs.language,
+      prefs.voiceReplyMode,
+      prepareVoiceReplyBubble,
+    ],
+  )
+
+  const handleTrisSelectCell = useCallback(
+    (index: number) => {
+      if (trisWinInfo || trisLunaThinking || trisBoard[index] !== null) return
+      const nextBoard = [...trisBoard] as TicTacToeBoard
+      nextBoard[index] = 'X'
+      setTrisBoard(nextBoard)
+
+      const afterUser = evaluateBoard(nextBoard)
+      if (afterUser) {
+        finishTrisRound(afterUser)
+        return
+      }
+
+      setTrisLunaThinking(true)
+      setEmotion('thinking')
+      characterAdapter.playExpression('thinking')
+      trisMoveTimerRef.current = window.setTimeout(() => {
+        trisMoveTimerRef.current = null
+        const lunaIdx = chooseLunaMove(nextBoard)
+        if (lunaIdx === null) {
+          setTrisLunaThinking(false)
+          return
+        }
+        const afterLunaBoard = [...nextBoard] as TicTacToeBoard
+        afterLunaBoard[lunaIdx] = 'O'
+        setTrisBoard(afterLunaBoard)
+
+        const afterLuna = evaluateBoard(afterLunaBoard)
+        if (afterLuna) {
+          finishTrisRound(afterLuna)
+        } else {
+          setTrisLunaThinking(false)
+          setEmotion('smile')
+          characterAdapter.playExpression('smile')
+        }
+      }, 420)
+    },
+    [characterAdapter, finishTrisRound, trisBoard, trisLunaThinking, trisWinInfo],
+  )
+
+  // Countdown tick & completion celebration for active Focus / Pomodoro timer
+  useEffect(() => {
+    if (!focusTimer) return
+    const timerId = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((focusTimer.endsAt - Date.now()) / 1000))
+      if (remaining > 0) {
+        setFocusTimer((prev) => (prev ? { ...prev, remainingSec: remaining } : null))
+        return
+      }
+      window.clearInterval(timerId)
+      const finishedLabel = focusTimer.label
+      setFocusTimer(null)
+      ambientSoundRef.current?.playGentleChime()
+      setEmotion('laugh')
+      characterAdapter.playExpression('laugh')
+      addBondPoints(4)
+      if (conversationId) {
+        const msgText = finishedLabel
+          ? t(prefs.language, 'stage.timerDoneWithLabel', { label: finishedLabel })
+          : t(prefs.language, 'stage.timerDone')
+        const shouldSpeak = prefs.voiceReplyMode === 'always'
+        void appendMessage(conversationId, {
+          role: 'assistant',
+          content: shouldSpeak ? '' : msgText,
+          rawContent: `${msgText} [laugh]`,
+          transcript: shouldSpeak ? msgText : undefined,
+          isVoiceMessage: shouldSpeak,
+          emotion: 'laugh',
+        }).then((saved) => {
+          if (shouldSpeak) {
+            void prepareVoiceReplyBubble(saved, msgText, prefs.autoPlayVoiceReplies)
+          }
+        })
+      }
+    }, 1000)
+    return () => window.clearInterval(timerId)
+  }, [
+    addBondPoints,
+    appendMessage,
+    characterAdapter,
+    conversationId,
+    focusTimer?.endsAt,
+    focusTimer?.label,
+    prefs.autoPlayVoiceReplies,
+    prefs.language,
+    prefs.voiceReplyMode,
+    prepareVoiceReplyBubble,
+  ])
+
+  // If the worker had to fall back to WASM (broken WebGPU driver), remember it
+  // so later reloads start on the working device instead of failing again.
+  useEffect(() => {
+    const llm = llmRef.current
+    if (!llm) return
+    llm.onDeviceChange = (device) => {
+      setActiveDevice(device)
+      updatePreferences({ preferredDevice: device })
+      setPrefs((prev) =>
+        prev.preferredDevice === device ? prev : { ...prev, preferredDevice: device },
+      )
+    }
+  }, [])
+
+  const sendTextMessage = useCallback(
+    async (
+      text: string,
+      opts?: {
+        existingUserMessageId?: string
+        audioPcm16k?: Float32Array
+        isVoiceInput?: boolean
+        images?: PreparedImageAttachment[]
+        gpuAlreadyYielded?: boolean
+      },
+    ) => {
+      const trimmed = text.trim()
+      const images = opts?.images && opts.images.length > 0 ? opts.images : undefined
+      const audioPcm16k = opts?.audioPcm16k
+      if ((!trimmed && !images && !audioPcm16k) || !conversationId || !activeCharacter) return
+
+      const effectiveText =
+        trimmed ||
+        (images
+          ? images.length > 1
+            ? prefs.language === 'en'
+              ? 'Describe these images.'
+              : 'Descrivi queste immagini.'
+            : prefs.language === 'en'
+              ? 'Describe this image.'
+              : 'Descrivi questa immagine.'
+          : '')
+
+      let userMessageId = opts?.existingUserMessageId
+      if (!userMessageId) {
+        const savedUser = await appendMessage(conversationId, {
+          role: 'user',
+          content: opts?.isVoiceInput ? '' : effectiveText,
+          imageDataUrl: images?.[0]?.thumbnailDataUrl,
+          imageName: images?.[0]?.name,
+          imageDataUrls: images?.map((i) => i.thumbnailDataUrl),
+          imageNames: images?.map((i) => i.name),
+          isVoiceMessage: Boolean(opts?.isVoiceInput),
+        })
+        userMessageId = savedUser.id
+      }
+
+      if (!isAnonymousChat) {
+        await db.conversations.update(conversationId, { updatedAt: Date.now() })
+      }
+
+      let effectiveScene = prefs.stageScene
+      let effectiveTimeOfDay = prefs.stageTimeOfDay
+      let effectiveWeather = prefs.stageWeather
+      let effectiveVoiceReplyMode = prefs.voiceReplyMode
+
+      const intentActions: IntentExecutionActions = {
+        setScene: (scene) => {
+          effectiveScene = scene
+          handleUpdatePrefs({ stageScene: scene })
+        },
+        setTimeOfDay: (timeOfDay) => {
+          effectiveTimeOfDay = timeOfDay
+          handleUpdatePrefs({ stageTimeOfDay: timeOfDay })
+        },
+        setWeather: (weather) => {
+          effectiveWeather = weather
+          handleUpdatePrefs({ stageWeather: weather })
+        },
+        setAmbientSound: (sound) => {
+          handleUpdatePrefs({ ambientSound: sound })
+        },
+        startFocusTimer,
+        stopFocusTimer,
+        openTicTacToe,
+        closeTicTacToe,
+        setVoiceReplyMode: (mode) => {
+          effectiveVoiceReplyMode = mode
+          handleUpdatePrefs({ voiceReplyMode: mode })
+        },
+        saveMemoryFact: async (key, value) => {
+          if (isAnonymousChat) return
+          await memoryBankRef.current!.addManual({ category: 'preference', key, value })
+          setFacts(await memoryBankRef.current!.getActive())
+          await assemblerRef.current!.invalidate()
+        },
+        addBondPoints,
+        scheduleSleepAfterReply: () => {
+          scheduleDeferredBackgroundAi(async () => {
+            await sleepModel()
+          }, 3500)
+        },
+      }
+
+      const matchedIntents = intentRegistryRef.current!.detect(effectiveText, {
+        language: prefs.language,
+        hasUserImages: Boolean(images && images.length > 0),
+        currentScene: prefs.stageScene,
+        currentTimeOfDay: prefs.stageTimeOfDay,
+        voiceReplyMode: prefs.voiceReplyMode,
+        isAnonymousChat,
+      })
+
+      if (matchedIntents.length > 0) {
+        await intentRegistryRef.current!.runBeforeReply(matchedIntents, intentActions)
+      }
+
+      const selfieMatch = matchedIntents.find((m) => m.intent.id === 'selfie')
+      const intentRequestedEmotion = intentRegistryRef.current!.resolveRequestedEmotion(matchedIntents)
+      const combinedIntentCue = intentRegistryRef.current!.buildCombinedTurnCue(
+        matchedIntents,
+        prefs.language,
+      )
+
+      const shouldReplyAsVoice =
+        effectiveVoiceReplyMode === 'always' ||
+        (effectiveVoiceReplyMode === 'on-voice' && Boolean(opts?.isVoiceInput))
+
+      // Instant, 100% accurate deterministic reply for pure utility intents (e.g. exact clock/date)
+      const directReply = !images
+        ? intentRegistryRef.current!.resolveDirectReply(matchedIntents, prefs.language, effectiveText)
+        : null
+      if (directReply) {
+        setEmotion(directReply.emotion)
+        characterAdapter.playExpression(directReply.emotion)
+        const saved = await appendMessage(conversationId, {
+          role: 'assistant',
+          content: shouldReplyAsVoice ? '' : directReply.text,
+          rawContent: `${directReply.text} [${directReply.emotion}]`,
+          transcript: shouldReplyAsVoice ? directReply.text : undefined,
+          isVoiceMessage: shouldReplyAsVoice,
+          emotion: directReply.emotion,
+        })
+        if (shouldReplyAsVoice) {
+          await prepareVoiceReplyBubble(saved, directReply.text, prefs.autoPlayVoiceReplies)
+        }
+        setStatus('ready')
+        if (matchedIntents.length > 0) {
+          await intentRegistryRef.current!.runAfterReply(matchedIntents, intentActions)
+        }
+        return
+      }
+
+      // Auto-wake from background sleep before generating a reply
+      if (!llmRef.current?.isReady() && isModelSleepingRef.current) {
+        const woke = await wakeModel()
+        if (!woke) return
+      }
+
+      // Degraded mode fallback if LLM is not loaded (still supports real in-chat selfies!)
+      if (!llmRef.current?.isReady()) {
+        if (selfieMatch) {
+          const selfieEmotion: EmotionId = intentRequestedEmotion ?? 'smile'
+          const selfie = await composeCompanionSelfie({
+            adapter: characterAdapter,
+            characterName: activeCharacter.name,
+            characterId: activeCharacter.id,
+            modelJson: activeCharacter.modelJson,
+            emotion: selfieEmotion,
+            scene: effectiveScene,
+            timeOfDay: resolveTimeOfDay(effectiveTimeOfDay),
+          })
+          const caption = buildSelfieFallbackCaption(prefs.language, selfieEmotion)
+          if (selfie) {
+            setSelfieFlashSeq((n) => n + 1)
+          }
+          setEmotion(selfieEmotion)
+          characterAdapter.playExpression(selfieEmotion)
+          const saved = await appendMessage(conversationId, {
+            role: 'assistant',
+            content: shouldReplyAsVoice ? '' : caption,
+            rawContent: `${caption} [selfie] [${selfieEmotion}]`,
+            transcript: shouldReplyAsVoice ? caption : undefined,
+            isVoiceMessage: shouldReplyAsVoice,
+            imageDataUrl: selfie?.dataUrl,
+            imageName: selfie?.filename,
+            emotion: selfieEmotion,
+          })
+          if (shouldReplyAsVoice) {
+            await prepareVoiceReplyBubble(saved, caption, prefs.autoPlayVoiceReplies)
+          }
+          return
+        }
+
+        const fallbackText =
+          prefs.language === 'en'
+            ? "I'm in reduced mode right now (local brain not downloaded yet), but I'm still here with you!"
+            : 'Sono in modalità ridotta al momento (il cervello locale non è ancora scaricato), ma sono comunque qui con te!'
+        const saved = await appendMessage(conversationId, {
+          role: 'assistant',
+          content: shouldReplyAsVoice ? '' : fallbackText,
+          transcript: shouldReplyAsVoice ? fallbackText : undefined,
+          isVoiceMessage: shouldReplyAsVoice,
+          emotion: 'smile',
+        })
+        setEmotion('smile')
+        if (shouldReplyAsVoice) {
+          await prepareVoiceReplyBubble(saved, fallbackText, prefs.autoPlayVoiceReplies)
+        }
+        return
+      }
+
+      // Cancel any pending deferred background AI work before starting a new reply
+      cancelDeferredBackgroundAi()
+
+      setStatus('thinking')
+      setGenerationPhase('thinking')
+      setIsGenerating(true)
+      setStreamingText('')
+
+      // Keep WebGL2 gently alive in eco mode (18 FPS) with thinking expression during inference
+      setEmotion('thinking')
+      if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
+        characterAdapter.setPerformanceMode?.('eco', { targetFps: 18, autonomousIdle: false })
+        characterAdapter.playExpression('thinking')
+      }
+
+      try {
+        const needsSyntheticAnonTurn =
+          isAnonymousChat &&
+          (!opts?.existingUserMessageId ||
+            !messages.some((m) => m.id === opts.existingUserMessageId))
+
+        const allConvMsgs: DbMessage[] = isAnonymousChat
+          ? [
+              ...messages,
+              ...(needsSyntheticAnonTurn
+                ? [
+                    {
+                      id: userMessageId,
+                      conversationId,
+                      role: 'user' as const,
+                      content: opts?.isVoiceInput ? '' : effectiveText,
+                      transcript: opts?.isVoiceInput && effectiveText ? effectiveText : undefined,
+                      imageDataUrl: images?.[0]?.thumbnailDataUrl,
+                      imageName: images?.[0]?.name,
+                      imageDataUrls: images?.map((i) => i.thumbnailDataUrl),
+                      imageNames: images?.map((i) => i.name),
+                      isVoiceMessage: Boolean(opts?.isVoiceInput),
+                      archived: false,
+                      createdAt: Date.now(),
+                    },
+                  ]
+                : []),
+            ]
+          : await db.messages.where('conversationId').equals(conversationId).sortBy('createdAt')
+
+        const voicePlaceholder = t(prefs.language, 'chat.voiceMessage')
+        const transcribingPlaceholder = t(prefs.language, 'chat.transcribing')
+        const contextMsgs: Message[] = allConvMsgs
+          .filter((m) => m.role !== 'system' && !m.isOnboarding)
+          .map((m) => ({
+            id: m.id,
+            role: m.role,
+            content:
+              m.rawContent ||
+              m.content ||
+              (m.transcript &&
+              m.transcript !== voicePlaceholder &&
+              m.transcript !== transcribingPlaceholder
+                ? m.transcript
+                : '') ||
+              (m.imageDataUrl ? '[Immagine allegata]' : ''),
+            createdAt: m.createdAt,
+            archived: m.archived,
+          }))
+
+        // For native audio-in turns, strip the UI placeholder ("Messaggio vocale") so Gemma 4 hears the raw audio cleanly.
+        if (contextMsgs.length > 0) {
+          const last = contextMsgs[contextMsgs.length - 1]!
+          if (last.role === 'user') {
+            if (opts?.isVoiceInput && !effectiveText) {
+              last.content = ''
+            } else if (!last.content && effectiveText) {
+              last.content = effectiveText
+            }
+          }
+        }
+
+        // For detected companion intents, inject concise hidden cues ONLY into the LLM turn copy
+        // (keeping contextMsgs clean for Memory Bank / Rolling Summary).
+        const llmContextMsgs: Message[] =
+          combinedIntentCue && contextMsgs.length > 0
+            ? contextMsgs.map((m, idx) =>
+                idx === contextMsgs.length - 1 && m.role === 'user'
+                  ? {
+                      ...m,
+                      content: `${m.content}${combinedIntentCue}`,
+                    }
+                  : m,
+              )
+            : contextMsgs
+
+        const baseL0 = renderSystemPrompt(activeCharacter.systemPrompt, activeCharacter.name)
+        const resolvedTime = resolveTimeOfDay(effectiveTimeOfDay)
+        const l0 = `${baseL0}\n${formatLocalTimeContext(prefs.language)}\n${formatCompanionPresenceContext(
+          prefs.language,
+          effectiveScene,
+          resolvedTime,
+          effectiveWeather,
+        )}\n${formatBondContext(prefs.language, prefs.bondPoints)}`
+        const useMemory = prefs.memoryEnabled && !isAnonymousChat
+        const currentFacts = useMemory ? await memoryBankRef.current!.getActive() : []
+        const l1 = useMemory
+          ? formatMemoryBank(currentFacts, tokenCounterRef.current!, 250)
+          : ''
+        const latestSummary = isAnonymousChat
+          ? null
+          : await summaryMgrRef.current!.getLatestSummary(conversationId)
+        const l2 = latestSummary?.content ?? ''
+
+        const assembled = await assemblerRef.current!.build({
+          l0,
+          l1,
+          l2,
+          messages: llmContextMsgs,
+        })
+        setCacheEpoch(assembled.cacheEpoch)
+
+        const runGen = async () =>
+          llmRef.current!.generate(assembled.messages, {
+            maxNewTokens: prefs.maxNewTokens || 512,
+            stream: true,
+            cacheEpoch: assembled.cacheEpoch,
+            imageMessageId: images ? userMessageId : undefined,
+            audioPcm16k,
+            images: images?.map((i) => ({ rgba: i.rgba, width: i.width, height: i.height })),
+            temperature: prefs.temperature,
+            topP: prefs.topP,
+            topK: prefs.topK,
+            enableThinking: prefs.thinkingEnabled,
+            onToken: (partial) => {
+              activeRequestIdRef.current = 'active'
+              const cleanPartial = partial.replace(/\[(?:selfie|foto|photo|snap|pic)[^\]]*\]?/gi, '').trimEnd()
+              setStreamingText(cleanPartial)
+            },
+            onProgress: (p) => {
+              if (p.phase === 'downloading' || p.phase === 'loading_cache' || p.phase === 'loading_onnx') {
+                onboardingRef.current?.updateDownloadProgress(p.percent, p.loadedBytes, p.totalBytes, p.phase)
+              }
+            },
+          })
+
+        let gen = await runGen()
+        activeRequestIdRef.current = null
+        let normalized = normalizeResponse(gen.text, l0)
+
+        if (normalized.needsRegenerate && !gen.aborted) {
+          gen = await runGen()
+          normalized = normalizeResponse(gen.text, l0)
+        }
+        if (gen.stats) {
+          setLastGenStats(gen.stats)
+        }
+
+        const shouldAttachSelfie =
+          !gen.aborted && (Boolean(selfieMatch) || normalized.wantsSelfie)
+
+        const replyEmotion: EmotionId = shouldAttachSelfie
+          ? (intentRequestedEmotion ??
+            (normalized.emotion !== 'neutral' ? normalized.emotion : 'smile'))
+          : (intentRequestedEmotion ?? normalized.emotion)
+
+        let finalText =
+          normalized.text ||
+          (prefs.language === 'en' ? "I'm here, tell me!" : 'Eccomi, dimmi pure!')
+
+        if (shouldAttachSelfie && isAiPhotoRefusal(finalText)) {
+          finalText = buildSelfieFallbackCaption(prefs.language, replyEmotion)
+        }
+
+        setStreamingText('')
+        setGenerationPhase('idle')
+        setEmotion(replyEmotion)
+
+        // Brief WebGPU queue drain before waking full character animations, snapping any selfie & applying the emotion
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, GPU_COOLDOWN_AFTER_GEN_MS)
+        })
+        setIsGenerating(false)
+        characterAdapter.setPerformanceMode?.(constrainedDevice ? 'eco' : 'full', {
+          targetFps: constrainedDevice ? 30 : 60,
+          autonomousIdle: true,
+        })
+
+        let selfieAttachment: { dataUrl: string; filename: string } | null = null
+        if (shouldAttachSelfie) {
+          selfieAttachment = await composeCompanionSelfie({
+            adapter: characterAdapter,
+            characterName: activeCharacter.name,
+            characterId: activeCharacter.id,
+            modelJson: activeCharacter.modelJson,
+            emotion: replyEmotion,
+            scene: effectiveScene,
+            timeOfDay: resolvedTime,
+          })
+          if (selfieAttachment) {
+            setSelfieFlashSeq((n) => n + 1)
+          }
+        }
+
+        characterAdapter.playExpression(replyEmotion)
+
+        const savedReply = await appendMessage(conversationId, {
+          role: 'assistant',
+          content: shouldReplyAsVoice ? '' : finalText,
+          rawContent: shouldAttachSelfie
+            ? `${finalText} [selfie] [${replyEmotion}]`
+            : gen.text.trim() || finalText,
+          transcript: shouldReplyAsVoice ? finalText : undefined,
+          isVoiceMessage: shouldReplyAsVoice,
+          imageDataUrl: selfieAttachment?.dataUrl,
+          imageName: selfieAttachment?.filename,
+          emotion: replyEmotion,
+        })
+
+        if (shouldReplyAsVoice && !gen.aborted) {
+          await prepareVoiceReplyBubble(
+            savedReply,
+            finalText,
+            prefs.autoPlayVoiceReplies,
+          )
+        }
+        if (!gen.aborted) {
+          addBondPoints(shouldAttachSelfie ? 3 : 1)
+        }
+        setStatus('ready')
+        void refreshComponentsAndStorage()
+
+        if (!gen.aborted && matchedIntents.length > 0) {
+          await intentRegistryRef.current!.runAfterReply(matchedIntents, intentActions)
+        }
+
+        // Background tasks: Rolling summary + Memory Bank learning (§8.6, §8.7, §8.9)
+        // Deferred until after Luna's reply emotion & speech playback finish so GPU never contends!
+        if (!isAnonymousChat) {
+          const bridge = new WorkerLlmBridge(llmRef.current!)
+          userTurnCounterRef.current += 1
+          const shouldLearn = prefs.memoryEnabled && userTurnCounterRef.current % MEMORY_REFRESH_EVERY === 0
+
+          if (!shouldLearn && prefs.memoryEnabled) {
+            // Regex-only fast fact extraction uses zero WebGPU — run immediately
+            const latestUser = contextMsgs.filter((m) => m.role === 'user').slice(-1)
+            void memoryBankRef.current!
+              .learnFromMessages(latestUser, null)
+              .then(setFacts)
+              .catch(() => undefined)
+          }
+
+          const hasDeferredLlmWork = shouldLearn || assembled.overflowMessages.length > 0
+          if (hasDeferredLlmWork) {
+            const overflowSnapshot = assembled.overflowMessages
+            const recentSnapshot = contextMsgs.slice(-MEMORY_REFRESH_EVERY)
+            const customExtract = prefs.customExtractionPrompt
+            const customSummary = prefs.customSummaryPrompt
+            scheduleDeferredBackgroundAi(async () => {
+              if (shouldLearn) {
+                const updatedFacts = await memoryBankRef.current!.learnFromMessages(
+                  recentSnapshot,
+                  bridge,
+                  customExtract,
+                )
+                setFacts(updatedFacts)
+              }
+              await summaryMgrRef.current!.refreshIfNeeded({
+                conversationId,
+                overflowMessages: overflowSnapshot,
+                llmBridge: bridge,
+                customSummaryPrompt: customSummary,
+              })
+            })
+          }
+        }
+      } catch (err) {
+        setStreamingText('')
+        setIsGenerating(false)
+        characterAdapter.setPerformanceMode?.(constrainedDevice ? 'eco' : 'full', {
+          targetFps: constrainedDevice ? 30 : 60,
+          autonomousIdle: true,
+        })
+        setStatus('ready')
+        setGlobalError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setGenerationPhase('idle')
+        setIsGenerating(false)
+        if (llmRef.current?.isReady()) {
+          onboardingRef.current?.markLlmReady()
+        }
+      }
+    },
+    [
+      activeCharacter,
+      activeDevice,
+      appendMessage,
+      characterAdapter,
+      constrainedDevice,
+      conversationId,
+      isAnonymousChat,
+      messages,
+      prefs,
+      prepareVoiceReplyBubble,
+      refreshComponentsAndStorage,
+      scheduleDeferredBackgroundAi,
+      willUseWebGpu,
+    ],
+  )
+
+  const handleSelectImages = useCallback(async (files: File[]) => {
+    try {
+      const remaining = MAX_IMAGES_PER_MESSAGE - pendingImages.length
+      if (remaining <= 0) return
+      const slice = files.slice(0, remaining)
+      const prepared = await Promise.all(slice.map((f) => prepareImageAttachment(f)))
+      setPendingImages((prev) => [...prev, ...prepared].slice(0, MAX_IMAGES_PER_MESSAGE))
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : String(err))
+    }
+  }, [pendingImages.length])
+
+  const handleRemoveImage = useCallback((id: string) => {
+    setPendingImages((prev) => prev.filter((img) => img.id !== id))
+  }, [])
+
+  const handleSend = useCallback(() => {
+    const val = draft
+    const imgs = pendingImages
+    setDraft('')
+    setPendingImages([])
+    void sendTextMessage(val, imgs.length > 0 ? { images: imgs } : undefined)
+  }, [draft, pendingImages, sendTextMessage])
+
+  const handleVoiceRecorded = useCallback(
+    async (blob: Blob, durationSec: number) => {
+      if (!conversationId || !activeCharacter) return
+      setStatus('listening')
+      let suspendedForAsr = false
+      try {
+        let waveform: number[] = generateSpeechCadenceWaveform('messaggio vocale', 32)
+        let audioPcm16k: Float32Array | undefined
+        try {
+          const ctx = new AudioContext()
+          const arr = await blob.arrayBuffer()
+          const decoded = await ctx.decodeAudioData(arr)
+          waveform = computeWaveformFromAudioBuffer(decoded, 36)
+          audioPcm16k = await resampleTo16kMono(decoded)
+          await ctx.close()
+        } catch {
+          // Keep fallback waveform if browser cannot decode recorder mime
+        }
+
+        const blobId = crypto.randomUUID()
+        if (isAnonymousChat) {
+          ephemeralAudioBlobsRef.current.set(blobId, blob)
+        } else {
+          await db.audioBlobs.put({
+            id: blobId,
+            mimeType: blob.type || 'audio/webm',
+            sampleRate: 16000,
+            blob,
+            createdAt: Date.now(),
+          })
+        }
+
+        const imgs = pendingImages
+        if (imgs.length > 0) setPendingImages([])
+
+        const canTranscribe = Boolean(
+          audioPcm16k && (llmRef.current?.isReady() || isModelSleepingRef.current),
+        )
+        const voicePlaceholder = t(prefs.language, 'chat.voiceMessage')
+        const initialTranscript = canTranscribe
+          ? t(prefs.language, 'chat.transcribing')
+          : voicePlaceholder
+
+        const userVoiceMsg = await appendMessage(conversationId, {
+          role: 'user',
+          content: '',
+          audioBlobId: blobId,
+          audioDuration: durationSec,
+          waveform,
+          transcript: initialTranscript,
+          isVoiceMessage: true,
+          imageDataUrl: imgs[0]?.thumbnailDataUrl,
+          imageName: imgs[0]?.name,
+          imageDataUrls: imgs.length > 0 ? imgs.map((i) => i.thumbnailDataUrl) : undefined,
+          imageNames: imgs.length > 0 ? imgs.map((i) => i.name) : undefined,
+        })
+
+        if (!canTranscribe || !audioPcm16k) {
+          setStatus('ready')
+          return
+        }
+
+        if (!llmRef.current?.isReady() && isModelSleepingRef.current) {
+          const woke = await wakeModel()
+          if (!woke) {
+            if (!isAnonymousChat) {
+              await db.messages.update(userVoiceMsg.id, { transcript: voicePlaceholder })
+            }
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === userVoiceMsg.id ? { ...m, transcript: voicePlaceholder } : m,
+              ),
+            )
+            return
+          }
+        }
+
+        // Cancel any pending deferred background AI work before running ASR on WebGPU
+        cancelDeferredBackgroundAi()
+
+        // Keep WebGL2 gently alive in eco mode (18 FPS) with thinking expression during ASR
+        const needsGpuYield = activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice
+        setGenerationPhase('thinking')
+        setIsGenerating(true)
+        setStreamingText('')
+        setEmotion('thinking')
+        if (needsGpuYield) {
+          characterAdapter.setPerformanceMode?.('eco', { targetFps: 18, autonomousIdle: false })
+          characterAdapter.playExpression('thinking')
+          suspendedForAsr = true
+        }
+
+        // Transcribe FIRST (greedy ASR) so the reply is generated from clean text tokens
+        // with full reasoning quality, preserved KV-cache, multi-turn memory, and selfie detection.
+        let transcribedText = ''
+        let asrAborted = false
+        activeRequestIdRef.current = 'transcribe'
+        try {
+          const asr = await llmRef.current!.transcribe(audioPcm16k.slice(), prefs.language)
+          asrAborted = asr.aborted
+          transcribedText = asr.aborted ? '' : cleanAsrTranscript(asr.text)
+        } catch {
+          transcribedText = ''
+        } finally {
+          if (activeRequestIdRef.current === 'transcribe') {
+            activeRequestIdRef.current = null
+          }
+        }
+
+        const savedTranscript = transcribedText || voicePlaceholder
+        if (!isAnonymousChat) {
+          await db.messages.update(userVoiceMsg.id, { transcript: savedTranscript })
+        }
+        setMessages((prev) =>
+          prev.map((m) => (m.id === userVoiceMsg.id ? { ...m, transcript: savedTranscript } : m)),
+        )
+
+        if (asrAborted) {
+          setGenerationPhase('idle')
+          setIsGenerating(false)
+          if (suspendedForAsr) {
+            characterAdapter.setPerformanceMode?.(constrainedDevice ? 'eco' : 'full', {
+              targetFps: constrainedDevice ? 30 : 60,
+              autonomousIdle: true,
+            })
+          }
+          setStatus('ready')
+          return
+        }
+
+        onboardingRef.current?.markSttReady(true)
+
+        if (transcribedText) {
+          await sendTextMessage(transcribedText, {
+            existingUserMessageId: userVoiceMsg.id,
+            isVoiceInput: true,
+            images: imgs.length > 0 ? imgs : undefined,
+            gpuAlreadyYielded: suspendedForAsr,
+          })
+        } else {
+          // Graceful fallback to direct multimodal audio-in only when ASR returned empty text
+          await sendTextMessage('', {
+            existingUserMessageId: userVoiceMsg.id,
+            audioPcm16k,
+            isVoiceInput: true,
+            images: imgs.length > 0 ? imgs : undefined,
+            gpuAlreadyYielded: suspendedForAsr,
+          })
+        }
+      } catch (err) {
+        setGenerationPhase('idle')
+        setIsGenerating(false)
+        if (suspendedForAsr) {
+          characterAdapter.setPerformanceMode?.(constrainedDevice ? 'eco' : 'full', {
+            targetFps: constrainedDevice ? 30 : 60,
+            autonomousIdle: true,
+          })
+        }
+        setStatus('ready')
+        setGlobalError(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [
+      activeCharacter,
+      activeDevice,
+      appendMessage,
+      characterAdapter,
+      constrainedDevice,
+      conversationId,
+      isAnonymousChat,
+      pendingImages,
+      prefs.language,
+      sendTextMessage,
+      willUseWebGpu,
+    ],
+  )
+
+  const handleTogglePlay = useCallback(
+    async (messageId: string) => {
+      const msg = messages.find((m) => m.id === messageId)
+      if (!msg) return
+
+      // If this speech-backed message is already playing, pause/stop it
+      if (activeSpeechMsgIdRef.current === messageId) {
+        stopSpeechPlayback()
+        return
+      }
+
+      // Stop any active audio or speech playback first (one at a time)
+      stopSpeechPlayback()
+
+      if (msg.audioBlobId) {
+        const ephBlob = ephemeralAudioBlobsRef.current.get(msg.audioBlobId)
+        if (ephBlob) {
+          await playbackRef.current?.playBlob(messageId, ephBlob)
+          return
+        }
+        const record = await db.audioBlobs.get(msg.audioBlobId)
+        if (record) {
+          await playbackRef.current?.playBlob(messageId, record.blob)
+          return
+        }
+      }
+
+      // Speech-backed companion voice bubble
+      await startSpeechPlayback(msg, 0)
+    },
+    [messages, startSpeechPlayback, stopSpeechPlayback],
+  )
+
+  const handleSeek = useCallback(
+    (messageId: string, seconds: number) => {
+      const msg = messages.find((m) => m.id === messageId)
+      if (msg && !msg.audioBlobId && (msg.transcript || msg.content)) {
+        const dur = Math.max(
+          0.8,
+          msg.audioDuration ?? estimateSpeechDuration(msg.transcript || msg.content, prefs.speed),
+        )
+        const ratio = Math.max(0, Math.min(0.95, seconds / dur))
+        void startSpeechPlayback(msg, ratio)
+        return
+      }
+      playbackRef.current?.seek(messageId, seconds)
+    },
+    [messages, prefs.speed, startSpeechPlayback],
+  )
+
+  const handleNewChat = useCallback(async () => {
+    playbackRef.current?.stop()
+    ephemeralAudioBlobsRef.current.clear()
+    await assemblerRef.current?.invalidate()
+    setCacheEpoch(assemblerRef.current?.getEpoch() ?? 1)
+    if (llmRef.current?.isReady()) {
+      onboardingRef.current?.markLlmReady()
+    }
+    await clearAllConversations(db)
+    const conv = await startNewConversation(
+      db,
+      activeCharacter?.id ?? 'luna-default',
+      `Chat ${new Date().toLocaleTimeString()}`,
+    )
+    setIsAnonymousChat(false)
+    setConversationId(conv.id)
+    setMessages([])
+    setEmotion('smile')
+  }, [activeCharacter])
+
+  const handleNewAnonymousChat = useCallback(async () => {
+    playbackRef.current?.stop()
+    ephemeralAudioBlobsRef.current.clear()
+    await assemblerRef.current?.invalidate()
+    setCacheEpoch(assemblerRef.current?.getEpoch() ?? 1)
+    if (llmRef.current?.isReady()) {
+      onboardingRef.current?.markLlmReady()
+    }
+    await clearAllConversations(db)
+    setIsAnonymousChat(true)
+    setConversationId(`anon-${crypto.randomUUID()}`)
+    setMessages([])
+    setEmotion('smile')
+  }, [])
+
+  const handleDownloadComponent = useCallback(
+    async (id: ComponentId) => {
+      if (id === 'gemma4-e2b' && conversationId) {
+        await startLlmDownload(conversationId)
+      }
+    },
+    [conversationId, startLlmDownload],
+  )
+
+  const handleDownloadAllComponents = useCallback(async () => {
+    await handleDownloadComponent('gemma4-e2b')
+  }, [handleDownloadComponent])
+
+  return (
+    <div class={`app-shell${gpuDecision.softenVisualEffects ? ' gpu-busy' : ''}`}>
+      <Header
+        language={prefs.language}
+        characterName={activeCharacter?.name ?? 'Luna'}
+        status={status}
+        memoryCount={facts.length}
+        showMemoryBadge={prefs.memoryEnabled && !isAnonymousChat}
+        isAnonymousChat={isAnonymousChat}
+        hasWebGPU={capabilities?.hasWebGPU ?? false}
+        onOpenCharacter={() => setCharacterModalOpen(true)}
+        onOpenMemory={() => setMemoryOpen(true)}
+        onNewChat={() => void handleNewChat()}
+        onNewAnonymousChat={() => void handleNewAnonymousChat()}
+        onOpenSettings={() => {
+          setSettingsTab('base')
+          setSettingsOpen(true)
+        }}
+      />
+
+      {globalError && (
+        <div class="error-banner" role="alert">
+          <span>{globalError}</span>
+          <button type="button" class="pill-btn" onClick={() => setGlobalError(null)}>
+            ✕
+          </button>
+        </div>
+      )}
+
+      <main class="main-workspace">
+        <CharacterCanvas
+          adapter={characterAdapter}
+          characterId={activeCharacter?.id}
+          modelJson={activeCharacter?.modelJson ?? ''}
+          emotion={emotion}
+          scene={prefs.stageScene}
+          timeOfDay={prefs.stageTimeOfDay}
+          weather={prefs.stageWeather}
+          ambientSound={prefs.ambientSound}
+          bondPoints={prefs.bondPoints}
+          focusTimer={focusTimer}
+          language={prefs.language}
+          performanceMode={gpuDecision.mode}
+          deferWebGlMount={gpuDecision.deferWebGlMount}
+          softenVisualEffects={gpuDecision.softenVisualEffects}
+          particlesEnabled={gpuDecision.particlesEnabled}
+          autonomousIdleEnabled={gpuDecision.autonomousIdleEnabled}
+          targetFps={gpuDecision.targetFps}
+          loadReason={gpuDecision.reason}
+          selfieFlashSeq={selfieFlashSeq}
+          intentCatalog={intentRegistryRef.current!.getCatalog()}
+          onSelectIntentExample={(example) => setDraft(example)}
+          onWebGlContextLostChange={setWebglContextLost}
+          onSelectScene={(stageScene) => handleUpdatePrefs({ stageScene })}
+          onSelectTimeOfDay={(stageTimeOfDay) => handleUpdatePrefs({ stageTimeOfDay })}
+          onSelectWeather={(stageWeather) => handleUpdatePrefs({ stageWeather })}
+          onSelectAmbientSound={(ambientSound) => handleUpdatePrefs({ ambientSound })}
+          onStopFocusTimer={stopFocusTimer}
+          onInteractEmotion={(next) => {
+            setEmotion(next)
+            if (next === 'smitten' || next === 'shy' || next === 'laugh') {
+              addBondPoints(2)
+            }
+          }}
+          onPoke={() => {
+            const next = characterAdapter.poke()
+            setEmotion(next)
+            addBondPoints(2)
+          }}
+        />
+
+        <section class="chat-sheet" aria-label="Chat">
+          <Chat
+            messages={messages}
+            streamingText={streamingText}
+            generationPhase={generationPhase}
+            playback={playbackState}
+            showTranscriptDefault={prefs.showTranscripts}
+            isAnonymousChat={isAnonymousChat}
+            language={prefs.language}
+            onTogglePlay={(id) => void handleTogglePlay(id)}
+            onSeek={handleSeek}
+          />
+
+          {trisOpen && (
+            <TicTacToeWidget
+              board={trisBoard}
+              winInfo={trisWinInfo}
+              lunaThinking={trisLunaThinking}
+              score={trisScore}
+              language={prefs.language}
+              onSelectCell={handleTrisSelectCell}
+              onReset={resetTicTacToe}
+              onClose={closeTicTacToe}
+            />
+          )}
+
+          <OnboardingProgressBar
+            state={onboardingState}
+            language={prefs.language}
+            estimatedSizeLabel={
+              prefs.llmModelId.includes('qat-mobile')
+                ? '~2.57 GB'
+                : prefs.llmDtype === 'q4'
+                  ? '~3.93 GB'
+                  : '~3.38 GB'
+            }
+            isSleeping={isModelSleeping}
+            onWake={() => void wakeModel()}
+            onConfirmMetered={() => {
+              handleUpdatePrefs({ meteredDownloadAllowed: true })
+              onboardingRef.current!.setMeteredPromptPending(false)
+              if (conversationId) void startLlmDownload(conversationId)
+            }}
+            onRetry={() => {
+              if (conversationId) void startLlmDownload(conversationId)
+            }}
+            onOpenComponents={() => {
+              setSettingsTab('components')
+              setSettingsOpen(true)
+            }}
+            onContinueDegraded={() => {
+              onboardingRef.current!.enableDegradedMode()
+              setInitialBootPending(false)
+              setStatus('degraded')
+            }}
+          />
+
+          <InputBar
+            draft={draft}
+            onDraftChange={setDraft}
+            pendingImages={pendingImages.map((img) => ({
+              id: img.id,
+              name: img.name,
+              thumbnailDataUrl: img.thumbnailDataUrl,
+            }))}
+            onSelectImages={(files) => void handleSelectImages(files)}
+            onRemoveImage={handleRemoveImage}
+            llmReady={onboardingState.llmReady}
+            degradedMode={onboardingState.degradedMode}
+            isSleeping={isModelSleeping}
+            isGenerating={status === 'thinking'}
+            micAvailable={capabilities?.hasMediaRecorder ?? true}
+            language={prefs.language}
+            onSend={handleSend}
+            onStopGeneration={() => {
+              llmRef.current?.abortActiveGeneration()
+              setStatus('ready')
+            }}
+            onVoiceRecorded={(blob, dur) => void handleVoiceRecorded(blob, dur)}
+            onRecordingChange={setIsRecordingVoice}
+            onVoiceError={(msg) => setGlobalError(msg)}
+          />
+        </section>
+      </main>
+
+      {memoryOpen && (
+        <Suspense fallback={null}>
+          <MemoryPanel
+            open={memoryOpen}
+            facts={facts}
+            language={prefs.language}
+            onClose={() => setMemoryOpen(false)}
+            onConfirm={(id) => {
+              void memoryBankRef.current!.confirm(id).then(async () => {
+                setFacts(await memoryBankRef.current!.getActive())
+                await assemblerRef.current!.invalidate()
+              })
+            }}
+            onUpdate={(id, val) => {
+              void memoryBankRef.current!.update(id, { value: val }).then(async () => {
+                setFacts(await memoryBankRef.current!.getActive())
+                await assemblerRef.current!.invalidate()
+              })
+            }}
+            onForget={(id) => {
+              void memoryBankRef.current!.forget(id).then(async () => {
+                setFacts(await memoryBankRef.current!.getActive())
+                await assemblerRef.current!.invalidate()
+              })
+            }}
+            onAdd={(cat: FactCategory, key: string, val: string) => {
+              void memoryBankRef.current!.addManual({ category: cat, key, value: val }).then(async () => {
+                setFacts(await memoryBankRef.current!.getActive())
+                await assemblerRef.current!.invalidate()
+              })
+            }}
+            onExport={() => {
+              void memoryBankRef.current!.exportJson().then((json) => {
+                triggerDownload(`memory-bank-${new Date().toISOString().slice(0, 10)}.json`, json)
+              })
+            }}
+            onImport={(file) => {
+              void file.text().then(async (txt) => {
+                await memoryBankRef.current!.importJson(txt)
+                setFacts(await memoryBankRef.current!.getActive())
+                await assemblerRef.current!.invalidate()
+              })
+            }}
+            onClearAll={() => {
+              void memoryBankRef.current!.clearAll().then(async () => {
+                setFacts([])
+                await assemblerRef.current!.invalidate()
+              })
+            }}
+          />
+        </Suspense>
+      )}
+
+      {characterModalOpen && (
+        <Suspense fallback={null}>
+          <CharacterModal
+            open={characterModalOpen}
+            characters={characters}
+            activeCharacter={activeCharacter}
+            language={prefs.language}
+            onClose={() => setCharacterModalOpen(false)}
+            onSelectCharacter={(id) => {
+              const found = characters.find((c) => c.id === id)
+              if (!found) return
+              void (async () => {
+                let target = found
+                const builtinEntry = getBuiltinCharacterById(found.id)
+                if (
+                  builtinEntry &&
+                  (!found.modelJson || !found.modelJson.includes(builtinEntry.rigVersion))
+                ) {
+                  try {
+                    const hydratedJson = await loadBuiltinCharacterModelJson(builtinEntry, found.name)
+                    target = {
+                      ...found,
+                      modelJson: hydratedJson,
+                      updatedAt: Date.now(),
+                    }
+                    await db.characters.put(target)
+                    setCharacters((prev) => prev.map((c) => (c.id === target.id ? target : c)))
+                  } catch (err) {
+                    setGlobalError(err instanceof Error ? err.message : String(err))
+                    return
+                  }
+                }
+                setActiveCharacter(target)
+                setEmotion('smile')
+                handleUpdatePrefs({
+                  activeCharacterId: target.id,
+                  voice: target.voice,
+                  speed: target.speed,
+                  pitch: target.pitch,
+                })
+                await assemblerRef.current!.invalidate()
+                setCacheEpoch(assemblerRef.current!.getEpoch())
+              })()
+            }}
+            onSavePrompt={(name, systemPrompt) => {
+              if (!activeCharacter) return
+              void (async () => {
+                await db.characters.update(activeCharacter.id, {
+                  name,
+                  systemPrompt,
+                  updatedAt: Date.now(),
+                })
+                const updated = { ...activeCharacter, name, systemPrompt }
+                setActiveCharacter(updated)
+                setCharacters((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
+                await assemblerRef.current!.invalidate()
+                setCacheEpoch(assemblerRef.current!.getEpoch())
+                setCharacterModalOpen(false)
+              })()
+            }}
+            onResetFromScratch={() => {
+              void (async () => {
+                await clearAllData(db)
+                await assemblerRef.current!.invalidate()
+                setFacts([])
+                await handleNewChat()
+                setCharacterModalOpen(false)
+              })()
+            }}
+            onImportIki={(file) => {
+              void file.text().then(async (txt) => {
+                const parsed = parseExternalIkiFile(txt)
+                const char: DbCharacter = {
+                  id: crypto.randomUUID(),
+                  name: parsed.name || 'Custom',
+                  age: 22,
+                  engine: 'iki',
+                  systemPrompt: DEFAULT_SYSTEM_PROMPT_TEMPLATE,
+                  voice: 'chiara',
+                  speed: 1.0,
+                  pitch: 1.0,
+                  modelJson: JSON.stringify(parsed),
+                  isBuiltin: false,
+                  createdAt: Date.now(),
+                  updatedAt: Date.now(),
+                }
+                await db.characters.put(char)
+                setCharacters((prev) => [...prev, char])
+                setActiveCharacter(char)
+                handleUpdatePrefs({ activeCharacterId: char.id })
+              })
+            }}
+            onCreateFromImage={(name, file) => {
+              const reader = new FileReader()
+              reader.onload = () => {
+                const dataUrl = String(reader.result ?? '')
+                if (!dataUrl) return
+                const model = createAutoRiggedIkiModel(name, dataUrl)
+                const char: DbCharacter = {
+                  id: crypto.randomUUID(),
+                  name,
+                  age: 22,
+                  engine: 'iki',
+                  systemPrompt: DEFAULT_SYSTEM_PROMPT_TEMPLATE,
+                  voice: 'chiara',
+                  speed: 1.0,
+                  pitch: 1.0,
+                  modelJson: JSON.stringify(model),
+                  isBuiltin: false,
+                  createdAt: Date.now(),
+                  updatedAt: Date.now(),
+                }
+                void db.characters.put(char).then(() => {
+                  setCharacters((prev) => [...prev, char])
+                  setActiveCharacter(char)
+                  handleUpdatePrefs({ activeCharacterId: char.id })
+                })
+              }
+              reader.readAsDataURL(file)
+            }}
+            onExportIki={() => {
+              if (!activeCharacter) return
+              triggerDownload(`${activeCharacter.name.toLowerCase()}.iki`, activeCharacter.modelJson)
+            }}
+          />
+        </Suspense>
+      )}
+
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsDrawer
+            open={settingsOpen}
+            initialTab={settingsTab}
+            prefs={prefs}
+            components={components}
+            storage={storage}
+            persisted={persisted}
+            capabilities={capabilities}
+            cacheEpoch={cacheEpoch}
+            activeDevice={activeDevice}
+            lastGenStats={lastGenStats}
+            llmReady={onboardingState.llmReady}
+            isModelSleeping={isModelSleeping}
+            onSleepModel={() => {
+              setSettingsOpen(false)
+              void sleepModel()
+            }}
+            onWakeModel={() => {
+              setSettingsOpen(false)
+              void wakeModel()
+            }}
+            onClose={() => setSettingsOpen(false)}
+            onUpdatePrefs={handleUpdatePrefs}
+            onOpenCharacter={() => {
+              setSettingsOpen(false)
+              setCharacterModalOpen(true)
+            }}
+            onOpenMemory={() => {
+              setSettingsOpen(false)
+              setMemoryOpen(true)
+            }}
+            onDownloadComponent={(id) => void handleDownloadComponent(id)}
+            onDownloadAllComponents={() => void handleDownloadAllComponents()}
+            onRemoveComponent={(id) => {
+              void removeComponentFromCache(id).then(refreshComponentsAndStorage)
+            }}
+            onDisposeCache={() => {
+              void assemblerRef.current!.dispose().then(() => {
+                setCacheEpoch(assemblerRef.current!.getEpoch())
+              })
+            }}
+            onRebuildSummary={() => {
+              if (!conversationId || !llmRef.current?.isReady()) return
+              const bridge = new WorkerLlmBridge(llmRef.current!)
+              void runBackgroundAiTask(async () => {
+                await summaryMgrRef.current!.refreshIfNeeded({
+                  conversationId,
+                  overflowMessages: [],
+                  llmBridge: bridge,
+                  forceRebuild: true,
+                })
+              })
+            }}
+            onReloadModel={() => {
+              setSettingsOpen(false)
+              if (conversationId) {
+                const latest = loadPreferences()
+                void purgeObsoleteModelCache(latest.llmModelId, latest.llmDtype)
+                  .catch(() => 0)
+                  .then(() => startLlmDownload(conversationId))
+              }
+            }}
+            onExportAll={() => {
+              void exportAllData(db).then((json) => {
+                triggerDownload(`offline-ai-companion-backup-${new Date().toISOString().slice(0, 10)}.json`, json)
+              })
+            }}
+            onImportAll={(file) => {
+              void file.text().then(async (txt) => {
+                await importAllData(db, txt, 'replace')
+                window.location.reload()
+              })
+            }}
+            onDeleteChat={() => {
+              void clearAllConversations(db).then(handleNewChat)
+            }}
+            onClearAll={() => {
+              void clearAllData(db).then(async () => {
+                await assemblerRef.current!.dispose()
+                setFacts([])
+                await handleNewChat()
+                setSettingsOpen(false)
+              })
+            }}
+          />
+        </Suspense>
+      )}
+    </div>
+  )
+}

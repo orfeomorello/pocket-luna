@@ -1,0 +1,24 @@
+{
+  "name": "Offline AI Companion",
+  "short_name": "Luna AI",
+  "description": "Companion AI 100% offline, privato e senza server.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#fff5f7",
+  "theme_color": "#f48fb1",
+  "icons": [
+    {
+      "src": "/icons/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

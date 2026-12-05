@@ -1,0 +1,77 @@
+:root,
+[data-theme='light'] {
+  --bg-app: #fff6f8;
+  --bg-stage: radial-gradient(circle at 50% 35%, #fff9fb 0%, #ffe6ef 55%, #ede3ff 100%);
+  --bg-surface: rgba(255, 255, 255, 0.88);
+  --bg-surface-solid: #ffffff;
+  --bg-bubble-ai: #ffffff;
+  --bg-bubble-user: linear-gradient(135deg, #f48fb1 0%, #ce93d8 100%);
+  --bg-input: #ffffff;
+  --bg-pill: rgba(255, 255, 255, 0.82);
+  --bg-pill-hover: #ffeef4;
+  --text-primary: #3b273d;
+  --text-secondary: #6d536f;
+  --text-on-user: #ffffff;
+  --accent: #d85a8a;
+  --accent-soft: #ffdce8;
+  --accent-strong: #b83b6e;
+  --border-soft: rgba(180, 120, 150, 0.22);
+  --shadow-soft: 0 10px 28px rgba(130, 70, 105, 0.12);
+  --shadow-bubble: 0 3px 12px rgba(120, 60, 95, 0.08);
+  --focus-ring: 0 0 0 3px rgba(216, 90, 138, 0.35);
+  --danger: #c62828;
+  --success: #2e7d32;
+  --warning: #b26a00;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg-app: #1c1522;
+    --bg-stage: radial-gradient(circle at 50% 35%, #2f2338 0%, #24192c 60%, #191220 100%);
+    --bg-surface: rgba(38, 28, 48, 0.9);
+    --bg-surface-solid: #281d33;
+    --bg-bubble-ai: #2f223b;
+    --bg-bubble-user: linear-gradient(135deg, #b8527d 0%, #8356a8 100%);
+    --bg-input: #2b1f36;
+    --bg-pill: rgba(48, 34, 61, 0.86);
+    --bg-pill-hover: #3d2c4d;
+    --text-primary: #f7ecf6;
+    --text-secondary: #cbb5cf;
+    --text-on-user: #ffffff;
+    --accent: #f48fb1;
+    --accent-soft: rgba(244, 143, 177, 0.18);
+    --accent-strong: #ffadc9;
+    --border-soft: rgba(244, 143, 177, 0.2);
+    --shadow-soft: 0 12px 32px rgba(0, 0, 0, 0.4);
+    --shadow-bubble: 0 4px 14px rgba(0, 0, 0, 0.28);
+    --focus-ring: 0 0 0 3px rgba(244, 143, 177, 0.45);
+    --danger: #ef9a9a;
+    --success: #81c784;
+    --warning: #ffd54f;
+  }
+}
+
+[data-theme='dark'] {
+  --bg-app: #1c1522;
+  --bg-stage: radial-gradient(circle at 50% 35%, #2f2338 0%, #24192c 60%, #191220 100%);
+  --bg-surface: rgba(38, 28, 48, 0.9);
+  --bg-surface-solid: #281d33;
+  --bg-bubble-ai: #2f223b;
+  --bg-bubble-user: linear-gradient(135deg, #b8527d 0%, #8356a8 100%);
+  --bg-input: #2b1f36;
+  --bg-pill: rgba(48, 34, 61, 0.86);
+  --bg-pill-hover: #3d2c4d;
+  --text-primary: #f7ecf6;
+  --text-secondary: #cbb5cf;
+  --text-on-user: #ffffff;
+  --accent: #f48fb1;
+  --accent-soft: rgba(244, 143, 177, 0.18);
+  --accent-strong: #ffadc9;
+  --border-soft: rgba(244, 143, 177, 0.2);
+  --shadow-soft: 0 12px 32px rgba(0, 0, 0, 0.4);
+  --shadow-bubble: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --focus-ring: 0 0 0 3px rgba(244, 143, 177, 0.45);
+  --danger: #ef9a9a;
+  --success: #81c784;
+  --warning: #ffd54f;
+}

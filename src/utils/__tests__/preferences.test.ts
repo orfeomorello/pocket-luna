@@ -1,0 +1,99 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  CURRENT_PREFS_VERSION,
+  DEFAULT_MODEL_ID,
+  getDefaultModelForDevice,
+  loadPreferences,
+} from '../preferences'
+
+function mockStorage(initial?: Record<string, string>) {
+  const store = new Map<string, string>(Object.entries(initial ?? {}))
+  ;(globalThis as { localStorage: Storage }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v)
+    },
+    removeItem: (k: string) => {
+      store.delete(k)
+    },
+    clear: () => store.clear(),
+    key: () => null,
+    length: store.size,
+  }
+  return store
+}
+
+describe('Preferences defaults & migrations', () => {
+  const origNav = globalThis.navigator
+
+  afterEach(() => {
+    delete (globalThis as { localStorage?: Storage }).localStorage
+    Object.defineProperty(globalThis, 'navigator', { value: origNav, configurable: true })
+  })
+
+  it('defaults to onnx-community/gemma-4-E2B-it-ONNX q4f16 (4-bit) for mobile and desktop, with 60s background sleep on mobile', () => {
+    const mob = getDefaultModelForDevice(true)
+    expect(mob.llmModelId).toBe(DEFAULT_MODEL_ID)
+    expect(mob.llmDtype).toBe('q4f16')
+    expect(mob.contextBudgetTokens).toBe(2048)
+    expect(mob.backgroundMemoryMode).toBe('sleep-60s')
+
+    const desk = getDefaultModelForDevice(false)
+    expect(desk.llmModelId).toBe(DEFAULT_MODEL_ID)
+    expect(desk.llmDtype).toBe('q4f16')
+    expect(desk.contextBudgetTokens).toBe(4096)
+    expect(desk.backgroundMemoryMode).toBe('keep-alive')
+  })
+
+  it('auto-migrates legacy v1-v8 prefs onto Gemma 4 E2B-IT 4-bit (q4f16) with Gallery defaults', () => {
+    mockStorage({
+      'offline-ai-companion:prefs:v1': JSON.stringify({
+        prefsVersion: 8,
+        llmModelId: 'onnx-community/gemma-4-E2B-it-qat-mobile-ONNX',
+        llmDtype: 'q2f16',
+        voice: 'lorenzo',
+      }),
+    })
+
+    const loaded = loadPreferences()
+    expect(loaded.prefsVersion).toBe(CURRENT_PREFS_VERSION)
+    expect(loaded.llmModelId).toBe(DEFAULT_MODEL_ID)
+    expect(loaded.llmDtype).toBe('q4f16')
+    expect(loaded.temperature).toBe(1.0)
+    expect(loaded.topP).toBe(0.95)
+    expect(loaded.topK).toBe(64)
+    expect(loaded.maxNewTokens).toBe(512)
+    expect(loaded.thinkingEnabled).toBe(false)
+    expect(loaded.voice).toBe('lorenzo')
+  })
+
+  it('resets legacy preferredDevice wasm onto auto + Gemma 4 E2B-IT q4f16 on migration', () => {
+    mockStorage({
+      'offline-ai-companion:prefs:v1': JSON.stringify({
+        prefsVersion: 3,
+        preferredDevice: 'wasm',
+        llmModelId: 'onnx-community/gemma-3-270m-it-ONNX',
+      }),
+    })
+
+    const loaded = loadPreferences()
+    expect(loaded.prefsVersion).toBe(CURRENT_PREFS_VERSION)
+    expect(loaded.preferredDevice).toBe('auto')
+    expect(loaded.llmModelId).toBe(DEFAULT_MODEL_ID)
+    expect(loaded.llmDtype).toBe('q4f16')
+    expect(loaded.memoryEnabled).toBe(false)
+    expect(loaded.showTranscripts).toBe(false)
+  })
+
+  it('preserves explicit user backgroundMemoryMode across reloads', () => {
+    mockStorage({
+      'offline-ai-companion:prefs:v1': JSON.stringify({
+        prefsVersion: CURRENT_PREFS_VERSION,
+        backgroundMemoryMode: 'sleep-immediate',
+      }),
+    })
+
+    const loaded = loadPreferences()
+    expect(loaded.backgroundMemoryMode).toBe('sleep-immediate')
+  })
+})
