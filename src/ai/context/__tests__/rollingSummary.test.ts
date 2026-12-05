@@ -2,7 +2,13 @@ import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { OfflineAICompanionDB } from '../../../db/database'
 import type { LlmBridge } from '../llmBridge'
-import { RollingSummaryManager, cleanSummaryOutput, shouldSummarize } from '../rollingSummary'
+import {
+  MAX_SUMMARY_SOURCE_TOKENS,
+  RollingSummaryManager,
+  cleanSummaryOutput,
+  selectBoundedSummaryMessages,
+  shouldSummarize,
+} from '../rollingSummary'
 import { TokenCounter } from '../tokenCounter'
 import type { Message } from '../types'
 
@@ -61,5 +67,21 @@ describe('RollingSummaryManager', () => {
     expect(thirdPrompt).toContain('Messaggio numero 100')
 
     await testDb.delete()
+  })
+
+  it('bounds summary source messages to MAX_SUMMARY_SOURCE_TOKENS on very long histories', () => {
+    const tc = new TokenCounter()
+    const longHistory: Message[] = Array.from({ length: 150 }, (_, i) => ({
+      id: `long-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `Messaggio lungo numero ${i}: ` + 'parliamo di progetti e dettagli vari '.repeat(12),
+      createdAt: i,
+      archived: true,
+    }))
+    const bounded = selectBoundedSummaryMessages(longHistory, tc, MAX_SUMMARY_SOURCE_TOKENS)
+    expect(bounded.length).toBeGreaterThan(0)
+    expect(bounded.length).toBeLessThan(longHistory.length)
+    expect(bounded[bounded.length - 1]?.id).toBe('long-149')
+    expect(tc.countMessages(bounded)).toBeLessThanOrEqual(MAX_SUMMARY_SOURCE_TOKENS)
   })
 })

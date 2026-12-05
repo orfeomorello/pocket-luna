@@ -1,3 +1,4 @@
+import { memo } from 'preact/compat'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { PlaybackState } from '../audio/audioPlayback'
 import type { DbMessage } from '../db/database'
@@ -27,7 +28,7 @@ interface ChatProps {
   onSeek: (messageId: string, seconds: number) => void
 }
 
-export function Chat({
+export const Chat = memo(function Chat({
   messages,
   streamingText,
   generationPhase,
@@ -133,4 +134,4 @@ export function Chat({
       )}
     </div>
   )
-}
+})

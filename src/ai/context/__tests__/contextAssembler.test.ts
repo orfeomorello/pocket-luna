@@ -152,4 +152,49 @@ describe('ContextAssembler', () => {
     expect(after.budget.totalBudget).toBe(1024)
     expect(after.recentMessageIds).toHaveLength(4)
   })
+
+  it('uses KV window hysteresis in long conversations instead of invalidating cache on every turn', async () => {
+    const tc = new TokenCounter()
+    const disposeSpy = vi.fn()
+    const assembler = new ContextAssembler(tc, {
+      budgetTokens: 4096,
+      keepRecentMessages: 12,
+      createCache: () => ({ dispose: disposeSpy }),
+    })
+
+    const msgs: Message[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `m-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `Short message ${i}`,
+      createdAt: i,
+    }))
+
+    const first = await assembler.build({ l0: 'Sys', l1: '', l2: '', messages: msgs })
+    expect(first.cacheEpoch).toBe(1)
+
+    // Add 4 more user+assistant turns (up to 20 messages total): KV cache MUST stay warm without sliding!
+    for (let turn = 0; turn < 4; turn++) {
+      const idx = msgs.length
+      msgs.push(
+        { id: `m-${idx}`, role: 'user', content: `Followup ${idx}`, createdAt: idx },
+        { id: `m-${idx + 1}`, role: 'assistant', content: `Reply ${idx + 1}`, createdAt: idx + 1 },
+      )
+      const res = await assembler.build({ l0: 'Sys', l1: '', l2: '', messages: msgs })
+      expect(res.cacheEpoch).toBe(1)
+      expect(res.cacheInvalidated).toBe(false)
+    }
+    expect(disposeSpy).toHaveBeenCalledTimes(0)
+
+    // Pushing past keepRecentMessages + 8 triggers a single clean batch slide back to 12 messages
+    const idx = msgs.length
+    msgs.push(
+      { id: `m-${idx}`, role: 'user', content: `Overflow ${idx}`, createdAt: idx },
+      { id: `m-${idx + 1}`, role: 'assistant', content: `Reply ${idx + 1}`, createdAt: idx + 1 },
+    )
+    const slid = await assembler.build({ l0: 'Sys', l1: '', l2: '', messages: msgs })
+    expect(slid.cacheInvalidated).toBe(true)
+    expect(slid.cacheEpoch).toBe(2)
+    expect(slid.recentMessageIds).toHaveLength(12)
+    expect(disposeSpy).toHaveBeenCalledTimes(1)
+  })
 })

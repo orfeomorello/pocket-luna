@@ -5,6 +5,7 @@ dist/
 
 # Local scratch & logs
 scratch/
+.media-build/
 *.log
 npm-debug.log*
 

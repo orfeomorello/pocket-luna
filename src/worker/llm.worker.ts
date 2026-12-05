@@ -293,6 +293,8 @@ function isGpuDeviceLostError(err: unknown): boolean {
 
 let stoppingCriteria: InterruptableStoppingCriteria | null = null
 let aborted = false
+let activeRunRequestId: string | null = null
+const abortedRequestIds = new Set<string>()
 let queue: Promise<void> = Promise.resolve()
 
 function post(msg: LlmWorkerOutbound, transfer?: Transferable[]): void {
@@ -585,6 +587,44 @@ async function runGeneration(params: {
   topK?: number
   enableThinking?: boolean
 }): Promise<{ text: string; aborted: boolean; stats: LlmGenStats }> {
+  if (abortedRequestIds.delete(params.requestId)) {
+    return {
+      text: '',
+      aborted: true,
+      stats: {
+        ttftMs: 0,
+        tokensPerSec: 0,
+        generatedTokens: 0,
+        kvCacheHit: false,
+        device: activeDevice,
+      },
+    }
+  }
+  activeRunRequestId = params.requestId
+  try {
+    return await runGenerationInner(params)
+  } finally {
+    if (activeRunRequestId === params.requestId) {
+      activeRunRequestId = null
+    }
+  }
+}
+
+async function runGenerationInner(params: {
+  requestId: string
+  messages: Array<{ id?: string; role: 'system' | 'user' | 'assistant'; content: string }>
+  maxNewTokens: number
+  cacheEpoch: number
+  imageMessageId?: string
+  stream: boolean
+  audioPcm16k?: Float32Array
+  images?: WorkerImageInput[]
+  greedy: boolean
+  temperature?: number
+  topP?: number
+  topK?: number
+  enableThinking?: boolean
+}): Promise<{ text: string; aborted: boolean; stats: LlmGenStats }> {
   if (!model || !processor) {
     throw new Error('Model not loaded')
   }
@@ -833,8 +873,12 @@ self.onmessage = (event: MessageEvent<LlmWorkerInbound>) => {
   const msg = event.data
 
   if (msg.type === 'abort') {
-    aborted = true
-    stoppingCriteria?.interrupt()
+    if (!msg.requestId || msg.requestId === activeRunRequestId) {
+      aborted = true
+      stoppingCriteria?.interrupt()
+    } else {
+      abortedRequestIds.add(msg.requestId)
+    }
     return
   }
 

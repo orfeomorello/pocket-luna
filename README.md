@@ -51,6 +51,32 @@ Pocket Luna is made possible by these open-source projects and models:
 - **[Transformers.js](https://github.com/huggingface/transformers.js)** (`@huggingface/transformers`) & **[ONNX Runtime Web](https://onnxruntime.ai/)** for 100% client-side multimodal inference
 - **[iki](https://www.npmjs.com/package/@ikijs/engine)** (`@ikijs/engine` & `@ikijs/format`) for WebGL2 2.5D character rigging, expressions, and physics
 - **[Preact](https://preactjs.com/)**, **[Vite](https://vite.dev/)**, and **[Dexie.js](https://dexie.org/)** for the lightweight mobile-first UI and local IndexedDB persistence
+- **[Treblo](https://treblo.com)** for the AI-generated background music pack (see [Music Credits](#music-credits))
+
+## Music Credits
+
+The optional background music shipped in [`media/`](media/) was **generated with [Treblo](https://treblo.com)** (Sonauto, Inc.) and is redistributed here under the output clause of the [Treblo Terms of Service](https://treblo.com/tos) (§8 — OUTPUT):
+
+> "You own any right, title, or interest that may exist in the musical and/or audio content that You generate using the Services ('Outputs'). We hereby assign to You all our right, title, and interest, if any, in and to Your Outputs. […] The restrictions on commercial use of the Services elsewhere in these Legal Terms do not limit Your use of Your Outputs."
+
+In practice: Treblo places **no usage restrictions** on the tracks you generate and charges no royalties, but **you remain solely responsible** for the outputs and for how you use them — Treblo makes no warranty about their copyrightability or legality. The tracks are credited to Treblo, are not presented as the work of any identifiable artist, and keep their original titles.
+
+| Track | Ogg Opus 64 kbps | Ogg Opus 48 kbps |
+|---|---|---|
+| After the Storm | [Opus](media/music-opus/after-the-storm.opus) | [Opus](media/music-opus-48/after-the-storm.opus) |
+| Glass Bells in the Rain | [Opus](media/music-opus/glass-bells-in-the-rain.opus) | [Opus](media/music-opus-48/glass-bells-in-the-rain.opus) |
+| Tears in the Rain | [Opus](media/music-opus/tears-in-the-rain.opus) | [Opus](media/music-opus-48/tears-in-the-rain.opus) |
+| Tender Echoes | [Opus](media/music-opus/tender-echoes.opus) | [Opus](media/music-opus-48/tender-echoes.opus) |
+| Unspoken | [Opus](media/music-opus/unspoken.opus) | [Opus](media/music-opus-48/unspoken.opus) |
+
+- `media/music-opus/` — transcoded to **Ogg Opus 64 kbps VBR** (7.1 MB total, −78 % vs. the MP3 exports from Treblo), loudness-normalized to **−14 LUFS** with true peak ≤ −0.07 dBFS so the tracks can be mixed under the companion voice without surprises. Measured SNR against the originals: 21.6 dB average — inaudible for background use.
+- `media/music-opus-48/` — same tracks at **48 kbps** (5.3 MB total, −84 %), true peak ≤ −0.13 dBFS, SNR 20.4 dB average, if you need the absolute minimum footprint.
+
+Only the optimized Ogg Opus files are redistributed here: the original MP3 exports are not shipped, to keep the repository footprint minimal. The tracks remain downloadable from your own Treblo account, where they were generated.
+
+The app's built-in **ambient audio stays fully procedural** (Web Audio API, 0 KB of assets); the Treblo pack is an optional add-on, never required at runtime.
+
+> Music in the promo videos: *"Tears in the Rain"* — generated with [Treblo](https://treblo.com).
 
 ## License
 Source code is released under the **[MIT License](LICENSE)** (compatible with all MIT / Apache-2.0 dependencies). **Gemma 4** model weights are not included in this repository; they are downloaded directly by the user's browser from Hugging Face and remain subject to Google's Gemma License terms.

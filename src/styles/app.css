@@ -804,6 +804,12 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   max-width: 84%;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
+.msg-row.lightbox-open {
+  content-visibility: visible;
 }
 
 .msg-row.user {

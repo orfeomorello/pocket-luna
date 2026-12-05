@@ -93,6 +93,13 @@ export function composeSystemBlock(l0: string, l1: string, l2: string): string {
   return sections.join('\n\n')
 }
 
+/**
+ * Allow the active KV-cached window to grow by up to this many messages beyond
+ * `keepRecentMessages` (while still strictly within `budgetTokens`) before sliding,
+ * avoiding full KV-cache invalidation + full WebGPU prefill on every single turn.
+ */
+const KV_WINDOW_HYSTERESIS_MESSAGES = 8
+
 export interface ContextAssemblerOptions {
   budgetTokens?: number
   compactThreshold?: number
@@ -139,12 +146,18 @@ export class ContextAssembler {
     keepRecentMessages?: number
   }): void {
     if (typeof opts.budgetTokens === 'number' && opts.budgetTokens >= 512) {
+      if (opts.budgetTokens !== this.budgetTokens) {
+        this.cachedWindowStartId = null
+      }
       this.budgetTokens = opts.budgetTokens
     }
     if (typeof opts.compactThreshold === 'number' && opts.compactThreshold > 0 && opts.compactThreshold <= 1) {
       this.compactThreshold = opts.compactThreshold
     }
     if (typeof opts.keepRecentMessages === 'number' && opts.keepRecentMessages >= 2) {
+      if (opts.keepRecentMessages !== this.keepRecentMessages) {
+        this.cachedWindowStartId = null
+      }
       this.keepRecentMessages = opts.keepRecentMessages
     }
   }
@@ -164,19 +177,53 @@ export class ContextAssembler {
     const systemTotalTokens = this.tokenCounter.count(systemText) + 4
 
     const remainingForL3 = Math.max(64, this.budgetTokens - systemTotalTokens)
-    const { recent, overflow } = selectRecentWindow(
-      messages,
-      this.keepRecentMessages,
-      this.tokenCounter,
-      remainingForL3,
-    )
-
     const prefixHash = this.stablePrefixHash(l0, l1, l2)
+    const prefixChanged = this.cachedPrefixHash !== null && prefixHash !== this.cachedPrefixHash
+
+    // Try preserving the current KV-cached window start (hysteresis) so long chats get
+    // several consecutive KV-cache hits instead of sliding & re-prefilling every single turn.
+    let recent: Message[]
+    let overflow: Message[]
+    const turns = messages.filter((m) => m.role !== 'system')
+    const anchorIdx =
+      !prefixChanged && this.cachedWindowStartId !== null
+        ? turns.findIndex((m) => m.id === this.cachedWindowStartId)
+        : -1
+
+    if (
+      anchorIdx !== -1 &&
+      turns[anchorIdx]?.role === 'user' &&
+      turns.length - anchorIdx <= this.keepRecentMessages + KV_WINDOW_HYSTERESIS_MESSAGES
+    ) {
+      const anchoredRecent = turns.slice(anchorIdx)
+      if (this.tokenCounter.countMessages(anchoredRecent) <= remainingForL3) {
+        recent = anchoredRecent
+        overflow = turns.slice(0, anchorIdx)
+      } else {
+        const selected = selectRecentWindow(
+          messages,
+          this.keepRecentMessages,
+          this.tokenCounter,
+          remainingForL3,
+        )
+        recent = selected.recent
+        overflow = selected.overflow
+      }
+    } else {
+      const selected = selectRecentWindow(
+        messages,
+        this.keepRecentMessages,
+        this.tokenCounter,
+        remainingForL3,
+      )
+      recent = selected.recent
+      overflow = selected.overflow
+    }
+
     const windowStartId = recent[0]?.id ?? null
 
     // KV cache is positional: invalidate if stable prefix (L0+L1+L2) changed
     // OR if the sliding window dropped older turns (start message changed).
-    const prefixChanged = this.cachedPrefixHash !== null && prefixHash !== this.cachedPrefixHash
     const windowSlid =
       this.cachedWindowStartId !== null &&
       windowStartId !== null &&

@@ -1,3 +1,5 @@
+import { memo } from 'preact/compat'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { t, type Language } from '../utils/i18n'
 import { VoiceRecorder } from './VoiceRecorder'
 
@@ -9,9 +11,13 @@ export interface PendingImagePreview {
   thumbnailDataUrl: string
 }
 
+export interface ExternalDraftValue {
+  text: string
+  seq: number
+}
+
 interface InputBarProps {
-  draft: string
-  onDraftChange: (value: string) => void
+  externalDraft?: ExternalDraftValue | null
   pendingImages: PendingImagePreview[]
   onSelectImages: (files: File[]) => void
   onRemoveImage: (id: string) => void
@@ -21,16 +27,17 @@ interface InputBarProps {
   isGenerating: boolean
   micAvailable: boolean
   language: Language
-  onSend: () => void
+  onSend: (text: string) => void
+  onTypingChange?: (isTyping: boolean) => void
+  onTypingPulse?: (progressX: number) => void
   onStopGeneration: () => void
   onVoiceRecorded: (blob: Blob, durationSec: number) => void
   onRecordingChange?: (recording: boolean) => void
   onVoiceError?: (message: string) => void
 }
 
-export function InputBar({
-  draft,
-  onDraftChange,
+export const InputBar = memo(function InputBar({
+  externalDraft = null,
   pendingImages,
   onSelectImages,
   onRemoveImage,
@@ -41,16 +48,65 @@ export function InputBar({
   micAvailable,
   language,
   onSend,
+  onTypingChange,
+  onTypingPulse,
   onStopGeneration,
   onVoiceRecorded,
   onRecordingChange,
   onVoiceError,
 }: InputBarProps) {
+  // Keep typing state local so every keystroke only re-renders InputBar (never App, Chat, or CharacterCanvas)
+  const [draft, setDraft] = useState('')
+  const wasTypingRef = useRef(false)
+  const lastSeqRef = useRef<number>(0)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    if (!externalDraft || externalDraft.seq === lastSeqRef.current) return
+    lastSeqRef.current = externalDraft.seq
+    const next = externalDraft.text
+    setDraft(next)
+    const nowTyping = next.trim().length > 0
+    if (nowTyping !== wasTypingRef.current) {
+      wasTypingRef.current = nowTyping
+      onTypingChange?.(nowTyping)
+    }
+    if (nowTyping) {
+      const progressX = ((next.length % 44) / 44) * 0.64 - 0.32
+      onTypingPulse?.(progressX)
+    }
+    textareaRef.current?.focus()
+  }, [externalDraft, onTypingChange, onTypingPulse])
+
+  const handleInput = (value: string) => {
+    setDraft(value)
+    const nowTyping = value.trim().length > 0
+    if (nowTyping !== wasTypingRef.current) {
+      wasTypingRef.current = nowTyping
+      onTypingChange?.(nowTyping)
+    }
+    if (nowTyping) {
+      const progressX = ((value.length % 44) / 44) * 0.64 - 0.32
+      onTypingPulse?.(progressX)
+    }
+  }
+
   const canInteract = llmReady || degradedMode || isSleeping
   const canSend =
     canInteract &&
     (draft.trim().length > 0 || pendingImages.length > 0) &&
     !isGenerating
+
+  const triggerSend = () => {
+    if (!canSend) return
+    const textToSend = draft
+    setDraft('')
+    if (wasTypingRef.current) {
+      wasTypingRef.current = false
+      onTypingChange?.(false)
+    }
+    onSend(textToSend)
+  }
 
   const atLimit = pendingImages.length >= MAX_IMAGES_PER_MESSAGE
 
@@ -113,15 +169,16 @@ export function InputBar({
         </label>
 
         <textarea
+          ref={textareaRef}
           class="input-field"
           rows={1}
           value={draft}
           placeholder={t(language, 'input.placeholder')}
-          onInput={(e) => onDraftChange((e.target as HTMLTextAreaElement).value)}
+          onInput={(e) => handleInput((e.target as HTMLTextAreaElement).value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
-              if (canSend) onSend()
+              triggerSend()
             }
           }}
           aria-label={t(language, 'input.placeholder')}
@@ -146,7 +203,7 @@ export function InputBar({
             class="icon-btn"
             disabled={!canSend}
             title={!canInteract ? t(language, 'input.downloadingTooltip') : t(language, 'input.send')}
-            onClick={onSend}
+            onClick={triggerSend}
           >
             ➤
           </button>
@@ -154,4 +211,4 @@ export function InputBar({
       </div>
     </div>
   )
-}
+})

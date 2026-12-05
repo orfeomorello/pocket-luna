@@ -1,3 +1,4 @@
+import { memo } from 'preact/compat'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { IntentMetadata } from '../ai/intents'
 import type { EmotionId } from '../ai/responseNormalizer'
@@ -188,7 +189,7 @@ interface CharacterCanvasProps {
   onPoke: () => void
 }
 
-export function CharacterCanvas({
+export const CharacterCanvas = memo(function CharacterCanvas({
   adapter,
   characterId,
   modelJson,
@@ -842,4 +843,4 @@ export function CharacterCanvas({
       </div>
     </div>
   )
-}
+})

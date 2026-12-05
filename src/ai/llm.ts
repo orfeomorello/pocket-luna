@@ -83,6 +83,7 @@ export class LlmController {
   private pending = new Map<string, PendingRequest<unknown>>()
   private progressAggregator = new ProgressAggregator()
   private activeGenerateId: string | null = null
+  private activeBgRequestId: string | null = null
   private onnxWatchdogTimer: number | null = null
 
   private clearOnnxWatchdog(): void {
@@ -302,6 +303,13 @@ export class LlmController {
     }
   }
 
+  /** Interrupts an in-flight background summarize / extract_facts job so user typing or turns never stall. */
+  abortBackgroundTask(): boolean {
+    if (!this.activeBgRequestId) return false
+    this.abortRequest(this.activeBgRequestId)
+    return true
+  }
+
   abortRequest(requestId: string): void {
     if (!this.worker) return
     const msg: LlmWorkerInbound = { type: 'abort', requestId }
@@ -311,37 +319,51 @@ export class LlmController {
   async summarize(prompt: string, maxNewTokens = 260): Promise<string> {
     const requestId = crypto.randomUUID()
     const worker = this.ensureWorker()
-    const res = await new Promise<{ text: string; aborted: boolean }>((resolve, reject) => {
-      this.pending.set(requestId, {
-        resolve: (val) => resolve(val as { text: string; aborted: boolean }),
-        reject,
+    this.activeBgRequestId = requestId
+    try {
+      const res = await new Promise<{ text: string; aborted: boolean }>((resolve, reject) => {
+        this.pending.set(requestId, {
+          resolve: (val) => resolve(val as { text: string; aborted: boolean }),
+          reject,
+        })
+        worker.postMessage({
+          type: 'summarize',
+          requestId,
+          prompt,
+          maxNewTokens,
+        } satisfies LlmWorkerInbound)
       })
-      worker.postMessage({
-        type: 'summarize',
-        requestId,
-        prompt,
-        maxNewTokens,
-      } satisfies LlmWorkerInbound)
-    })
-    return res.text
+      return res.aborted ? '' : res.text
+    } finally {
+      if (this.activeBgRequestId === requestId) {
+        this.activeBgRequestId = null
+      }
+    }
   }
 
   async extractFacts(prompt: string, maxNewTokens = 180): Promise<string> {
     const requestId = crypto.randomUUID()
     const worker = this.ensureWorker()
-    const res = await new Promise<{ text: string; aborted: boolean }>((resolve, reject) => {
-      this.pending.set(requestId, {
-        resolve: (val) => resolve(val as { text: string; aborted: boolean }),
-        reject,
+    this.activeBgRequestId = requestId
+    try {
+      const res = await new Promise<{ text: string; aborted: boolean }>((resolve, reject) => {
+        this.pending.set(requestId, {
+          resolve: (val) => resolve(val as { text: string; aborted: boolean }),
+          reject,
+        })
+        worker.postMessage({
+          type: 'extract_facts',
+          requestId,
+          prompt,
+          maxNewTokens,
+        } satisfies LlmWorkerInbound)
       })
-      worker.postMessage({
-        type: 'extract_facts',
-        requestId,
-        prompt,
-        maxNewTokens,
-      } satisfies LlmWorkerInbound)
-    })
-    return res.text
+      return res.aborted ? '' : res.text
+    } finally {
+      if (this.activeBgRequestId === requestId) {
+        this.activeBgRequestId = null
+      }
+    }
   }
 
   countTokensSync(text: string): number {

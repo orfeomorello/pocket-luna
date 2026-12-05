@@ -14,6 +14,12 @@ interface MessageBubbleProps {
   onSeek: (messageId: string, seconds: number) => void
 }
 
+const TIME_FORMATTERS: Record<Language, Intl.DateTimeFormat> = {
+  it: new Intl.DateTimeFormat('it-IT', { hour: '2-digit', minute: '2-digit' }),
+  en: new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit' }),
+  ja: new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit' }),
+}
+
 function downloadPhoto(dataUrl: string, filename: string): void {
   const safeName = filename.trim() || 'companion-photo.jpg'
   const a = document.createElement('a')
@@ -35,13 +41,7 @@ export const MessageBubble = memo(function MessageBubble({
 }: MessageBubbleProps) {
   const [previewIdx, setPreviewIdx] = useState<number | null>(null)
   const roleClass = message.role === 'user' ? 'user' : 'assistant'
-  const timeLabel = new Date(message.createdAt).toLocaleTimeString(
-    language === 'ja' ? 'ja-JP' : language === 'en' ? 'en-US' : 'it-IT',
-    {
-      hour: '2-digit',
-      minute: '2-digit',
-    },
-  )
+  const timeLabel = TIME_FORMATTERS[language].format(message.createdAt)
   const images = message.imageDataUrls?.length
     ? message.imageDataUrls
     : message.imageDataUrl
@@ -65,7 +65,7 @@ export const MessageBubble = memo(function MessageBubble({
   const isCompanionPhoto = message.role === 'assistant' && images.length > 0
 
   return (
-    <div class={`msg-row ${roleClass}`}>
+    <div class={`msg-row ${roleClass}${previewSrc ? ' lightbox-open' : ''}`}>
       <div class={`msg-bubble${isCompanionPhoto ? ' has-photo' : ''}`}>
         {images.length === 1 && (
           <div class="msg-photo-card">

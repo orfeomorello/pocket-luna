@@ -18,7 +18,7 @@ import {
   formatLocalTimeContext,
   renderSystemPrompt,
 } from './ai/context/prompts'
-import { RollingSummaryManager } from './ai/context/rollingSummary'
+import { RollingSummaryManager, shouldSummarize } from './ai/context/rollingSummary'
 import { TokenCounter } from './ai/context/tokenCounter'
 import { MEMORY_REFRESH_EVERY, type FactCategory, type MemoryFact, type Message } from './ai/context/types'
 import { LlmController, type LlmGenStats } from './ai/llm'
@@ -68,7 +68,7 @@ import type { CharacterAdapter } from './character/types'
 import { CharacterCanvas, resolveTimeOfDay } from './components/CharacterCanvas'
 import { Chat } from './components/Chat'
 import { Header, type CompanionStatus } from './components/Header'
-import { InputBar, MAX_IMAGES_PER_MESSAGE } from './components/InputBar'
+import { InputBar, MAX_IMAGES_PER_MESSAGE, type ExternalDraftValue } from './components/InputBar'
 import { OnboardingProgressBar } from './components/OnboardingProgressBar'
 import { TicTacToeWidget } from './components/TicTacToeWidget'
 
@@ -135,10 +135,15 @@ export function App() {
   const [conversationId, setConversationId] = useState<string>('')
   const [isAnonymousChat, setIsAnonymousChat] = useState(false)
   const [messages, setMessages] = useState<DbMessage[]>([])
+  const messagesRef = useRef<DbMessage[]>(messages)
+  messagesRef.current = messages
   const [facts, setFacts] = useState<MemoryFact[]>([])
   const [streamingText, setStreamingText] = useState('')
   const [generationPhase, setGenerationPhase] = useState<'idle' | 'thinking' | 'audio'>('idle')
-  const [draft, setDraft] = useState('')
+  const [isUserTyping, setIsUserTyping] = useState(false)
+  const isUserTypingRef = useRef(false)
+  const lastTypingAtRef = useRef(0)
+  const [externalDraft, setExternalDraft] = useState<ExternalDraftValue | null>(null)
   const [isRecordingVoice, setIsRecordingVoice] = useState(false)
   const [pendingImages, setPendingImages] = useState<PreparedImageAttachment[]>([])
   const [emotion, setEmotion] = useState<EmotionId>('neutral')
@@ -362,9 +367,13 @@ export function App() {
           }
           return
         }
-        // Do not compete with an active user turn or live speech playback
+        // Do not compete with an active user turn, active typing, or live speech playback
         if (activeRequestIdRef.current !== null) {
           bgAiTimerRef.current = null
+          return
+        }
+        if (isUserTypingRef.current || Date.now() - lastTypingAtRef.current < 4500) {
+          bgAiTimerRef.current = window.setTimeout(attempt, 2500)
           return
         }
         if (activeSpeechMsgIdRef.current !== null || playbackRef.current?.getState().isPlaying) {
@@ -376,7 +385,13 @@ export function App() {
         if (jobs.length === 0) return
         void runBackgroundAiTask(async () => {
           for (const job of jobs) {
-            if (bgAiTokenRef.current !== token || activeRequestIdRef.current !== null) break
+            if (
+              bgAiTokenRef.current !== token ||
+              activeRequestIdRef.current !== null ||
+              isUserTypingRef.current
+            ) {
+              break
+            }
             await job().catch(() => undefined)
           }
         }).catch(() => undefined)
@@ -451,18 +466,28 @@ export function App() {
         ? 'thinking'
         : status === 'speaking' || playbackState.isPlaying
           ? 'speaking'
-          : draft.trim().length > 0
+          : isUserTyping
             ? 'typing'
             : 'idle'
     characterAdapter.setActivityState?.(nextActivity)
-  }, [characterAdapter, draft, generationPhase, isRecordingVoice, playbackState.isPlaying, status])
+  }, [characterAdapter, generationPhase, isRecordingVoice, isUserTyping, playbackState.isPlaying, status])
 
-  useEffect(() => {
-    if (draft.trim().length > 0) {
-      const progressX = ((draft.length % 44) / 44) * 0.64 - 0.32
+  const handleTypingChange = useCallback((typing: boolean) => {
+    isUserTypingRef.current = typing
+    setIsUserTyping(typing)
+  }, [])
+
+  const handleTypingPulse = useCallback(
+    (progressX: number) => {
+      lastTypingAtRef.current = Date.now()
       characterAdapter.setTypingCue?.(progressX)
-    }
-  }, [characterAdapter, draft])
+      // Yield WebGPU immediately if a background summarize/extract job is running while the user types
+      if (activeBgTasksRef.current > 0) {
+        llmRef.current?.abortBackgroundTask()
+      }
+    },
+    [characterAdapter],
+  )
 
   const refreshComponentsAndStorage = useCallback(async () => {
     const [comps, est, isPers] = await Promise.all([
@@ -490,7 +515,11 @@ export function App() {
       if (!isAnonymousChat) {
         await db.messages.put(full)
       }
-      setMessages((prev) => [...prev, full])
+      setMessages((prev) => {
+        const next = [...prev, full]
+        messagesRef.current = next
+        return next
+      })
       return full
     },
     [isAnonymousChat],
@@ -1445,13 +1474,15 @@ export function App() {
         return
       }
 
-      // Cancel any pending deferred background AI work before starting a new reply
+      // Cancel any pending OR in-flight background AI work so the user's turn starts immediately
       cancelDeferredBackgroundAi()
+      llmRef.current?.abortBackgroundTask()
 
       setStatus('thinking')
       setGenerationPhase('thinking')
       setIsGenerating(true)
       setStreamingText('')
+      activeRequestIdRef.current = 'active'
 
       // Keep WebGL2 gently alive in eco mode (18 FPS) with thinking expression during inference
       setEmotion('thinking')
@@ -1461,34 +1492,29 @@ export function App() {
       }
 
       try {
-        const needsSyntheticAnonTurn =
-          isAnonymousChat &&
-          (!opts?.existingUserMessageId ||
-            !messages.some((m) => m.id === opts.existingUserMessageId))
-
-        const allConvMsgs: DbMessage[] = isAnonymousChat
-          ? [
-              ...messages,
-              ...(needsSyntheticAnonTurn
-                ? [
-                    {
-                      id: userMessageId,
-                      conversationId,
-                      role: 'user' as const,
-                      content: opts?.isVoiceInput ? '' : effectiveText,
-                      transcript: opts?.isVoiceInput && effectiveText ? effectiveText : undefined,
-                      imageDataUrl: images?.[0]?.thumbnailDataUrl,
-                      imageName: images?.[0]?.name,
-                      imageDataUrls: images?.map((i) => i.thumbnailDataUrl),
-                      imageNames: images?.map((i) => i.name),
-                      isVoiceMessage: Boolean(opts?.isVoiceInput),
-                      archived: false,
-                      createdAt: Date.now(),
-                    },
-                  ]
-                : []),
+        // Read directly from the synchronized in-memory message list instead of full-scanning IndexedDB
+        // (avoids deserializing dozens of base64 photos/selfies from IndexedDB on every single turn).
+        const currentMsgs = messagesRef.current
+        const hasCurrentUserTurn = currentMsgs.some((m) => m.id === userMessageId)
+        const allConvMsgs: DbMessage[] = hasCurrentUserTurn
+          ? currentMsgs
+          : [
+              ...currentMsgs,
+              {
+                id: userMessageId,
+                conversationId,
+                role: 'user' as const,
+                content: opts?.isVoiceInput ? '' : effectiveText,
+                transcript: opts?.isVoiceInput && effectiveText ? effectiveText : undefined,
+                imageDataUrl: images?.[0]?.thumbnailDataUrl,
+                imageName: images?.[0]?.name,
+                imageDataUrls: images?.map((i) => i.thumbnailDataUrl),
+                imageNames: images?.map((i) => i.name),
+                isVoiceMessage: Boolean(opts?.isVoiceInput),
+                archived: false,
+                createdAt: Date.now(),
+              },
             ]
-          : await db.messages.where('conversationId').equals(conversationId).sortBy('createdAt')
 
         const voicePlaceholder = t(prefs.language, 'chat.voiceMessage')
         const transcribingPlaceholder = t(prefs.language, 'chat.transcribing')
@@ -1588,13 +1614,13 @@ export function App() {
           })
 
         let gen = await runGen()
-        activeRequestIdRef.current = null
         let normalized = normalizeResponse(gen.text, l0)
 
         if (normalized.needsRegenerate && !gen.aborted) {
           gen = await runGen()
           normalized = normalizeResponse(gen.text, l0)
         }
+        activeRequestIdRef.current = null
         if (gen.stats) {
           setLastGenStats(gen.stats)
         }
@@ -1675,14 +1701,13 @@ export function App() {
           addBondPoints(shouldAttachSelfie ? 3 : 1)
         }
         setStatus('ready')
-        void refreshComponentsAndStorage()
 
         if (!gen.aborted && matchedIntents.length > 0) {
           await intentRegistryRef.current!.runAfterReply(matchedIntents, intentActions)
         }
 
         // Background tasks: Rolling summary + Memory Bank learning (§8.6, §8.7, §8.9)
-        // Deferred until after Luna's reply emotion & speech playback finish so GPU never contends!
+        // Deferred until after Luna's reply emotion, speech playback, AND user typing pause!
         if (!isAnonymousChat) {
           const bridge = new WorkerLlmBridge(llmRef.current!)
           userTurnCounterRef.current += 1
@@ -1697,7 +1722,8 @@ export function App() {
               .catch(() => undefined)
           }
 
-          const hasDeferredLlmWork = shouldLearn || assembled.overflowMessages.length > 0
+          const needsSummary = shouldSummarize(assembled.overflowMessages, tokenCounterRef.current!)
+          const hasDeferredLlmWork = shouldLearn || needsSummary
           if (hasDeferredLlmWork) {
             const overflowSnapshot = assembled.overflowMessages
             const recentSnapshot = contextMsgs.slice(-MEMORY_REFRESH_EVERY)
@@ -1712,12 +1738,22 @@ export function App() {
                 )
                 setFacts(updatedFacts)
               }
-              await summaryMgrRef.current!.refreshIfNeeded({
-                conversationId,
-                overflowMessages: overflowSnapshot,
-                llmBridge: bridge,
-                customSummaryPrompt: customSummary,
-              })
+              if (needsSummary) {
+                await summaryMgrRef.current!.refreshIfNeeded({
+                  conversationId,
+                  overflowMessages: overflowSnapshot,
+                  llmBridge: bridge,
+                  customSummaryPrompt: customSummary,
+                  onMessagesArchived: (ids) => {
+                    const idSet = new Set(ids)
+                    setMessages((prev) => {
+                      const next = prev.map((m) => (idSet.has(m.id) ? { ...m, archived: true } : m))
+                      messagesRef.current = next
+                      return next
+                    })
+                  },
+                })
+              }
             })
           }
         }
@@ -1731,6 +1767,9 @@ export function App() {
         setStatus('ready')
         setGlobalError(err instanceof Error ? err.message : String(err))
       } finally {
+        if (activeRequestIdRef.current === 'active') {
+          activeRequestIdRef.current = null
+        }
         setGenerationPhase('idle')
         setIsGenerating(false)
         if (llmRef.current?.isReady()) {
@@ -1742,14 +1781,13 @@ export function App() {
       activeCharacter,
       activeDevice,
       appendMessage,
+      cancelDeferredBackgroundAi,
       characterAdapter,
       constrainedDevice,
       conversationId,
       isAnonymousChat,
-      messages,
       prefs,
       prepareVoiceReplyBubble,
-      refreshComponentsAndStorage,
       scheduleDeferredBackgroundAi,
       willUseWebGpu,
     ],
@@ -1771,13 +1809,14 @@ export function App() {
     setPendingImages((prev) => prev.filter((img) => img.id !== id))
   }, [])
 
-  const handleSend = useCallback(() => {
-    const val = draft
-    const imgs = pendingImages
-    setDraft('')
-    setPendingImages([])
-    void sendTextMessage(val, imgs.length > 0 ? { images: imgs } : undefined)
-  }, [draft, pendingImages, sendTextMessage])
+  const handleSend = useCallback(
+    (text: string) => {
+      const imgs = pendingImages
+      setPendingImages([])
+      void sendTextMessage(text, imgs.length > 0 ? { images: imgs } : undefined)
+    },
+    [pendingImages, sendTextMessage],
+  )
 
   const handleVoiceRecorded = useCallback(
     async (blob: Blob, durationSec: number) => {
@@ -1856,8 +1895,9 @@ export function App() {
           }
         }
 
-        // Cancel any pending deferred background AI work before running ASR on WebGPU
+        // Cancel any pending OR in-flight background AI work before running ASR on WebGPU
         cancelDeferredBackgroundAi()
+        llmRef.current?.abortBackgroundTask()
 
         // Keep WebGL2 gently alive in eco mode (18 FPS) with thinking expression during ASR
         const needsGpuYield = activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice
@@ -1958,7 +1998,7 @@ export function App() {
 
   const handleTogglePlay = useCallback(
     async (messageId: string) => {
-      const msg = messages.find((m) => m.id === messageId)
+      const msg = messagesRef.current.find((m) => m.id === messageId)
       if (!msg) return
 
       // If this speech-backed message is already playing, pause/stop it
@@ -1986,12 +2026,19 @@ export function App() {
       // Speech-backed companion voice bubble
       await startSpeechPlayback(msg, 0)
     },
-    [messages, startSpeechPlayback, stopSpeechPlayback],
+    [startSpeechPlayback, stopSpeechPlayback],
+  )
+
+  const handleTogglePlayClick = useCallback(
+    (id: string) => {
+      void handleTogglePlay(id)
+    },
+    [handleTogglePlay],
   )
 
   const handleSeek = useCallback(
     (messageId: string, seconds: number) => {
-      const msg = messages.find((m) => m.id === messageId)
+      const msg = messagesRef.current.find((m) => m.id === messageId)
       if (msg && !msg.audioBlobId && (msg.transcript || msg.content)) {
         const dur = Math.max(
           0.8,
@@ -2003,7 +2050,7 @@ export function App() {
       }
       playbackRef.current?.seek(messageId, seconds)
     },
-    [messages, prefs.speed, startSpeechPlayback],
+    [prefs.speed, startSpeechPlayback],
   )
 
   const handleNewChat = useCallback(async () => {
@@ -2054,6 +2101,68 @@ export function App() {
     await handleDownloadComponent('gemma4-e2b')
   }, [handleDownloadComponent])
 
+  // Stable memoized props for memo(CharacterCanvas), memo(Chat), and memo(InputBar)
+  const intentCatalog = useMemo(() => intentRegistryRef.current!.getCatalog(), [])
+  const pendingImagePreviews = useMemo(
+    () =>
+      pendingImages.map((img) => ({
+        id: img.id,
+        name: img.name,
+        thumbnailDataUrl: img.thumbnailDataUrl,
+      })),
+    [pendingImages],
+  )
+  const handleSelectIntentExample = useCallback((example: string) => {
+    setExternalDraft((prev) => ({ text: example, seq: (prev?.seq ?? 0) + 1 }))
+  }, [])
+  const handleSelectScene = useCallback(
+    (stageScene: UserPreferences['stageScene']) => handleUpdatePrefs({ stageScene }),
+    [handleUpdatePrefs],
+  )
+  const handleSelectTimeOfDay = useCallback(
+    (stageTimeOfDay: UserPreferences['stageTimeOfDay']) => handleUpdatePrefs({ stageTimeOfDay }),
+    [handleUpdatePrefs],
+  )
+  const handleSelectWeather = useCallback(
+    (stageWeather: UserPreferences['stageWeather']) => handleUpdatePrefs({ stageWeather }),
+    [handleUpdatePrefs],
+  )
+  const handleSelectAmbientSound = useCallback(
+    (ambientSound: UserPreferences['ambientSound']) => handleUpdatePrefs({ ambientSound }),
+    [handleUpdatePrefs],
+  )
+  const handleInteractEmotion = useCallback(
+    (next: EmotionId) => {
+      setEmotion(next)
+      if (next === 'smitten' || next === 'shy' || next === 'laugh') {
+        addBondPoints(2)
+      }
+    },
+    [addBondPoints],
+  )
+  const handlePoke = useCallback(() => {
+    const next = characterAdapter.poke()
+    setEmotion(next)
+    addBondPoints(2)
+  }, [addBondPoints, characterAdapter])
+  const handleSelectImagesClick = useCallback(
+    (files: File[]) => {
+      void handleSelectImages(files)
+    },
+    [handleSelectImages],
+  )
+  const handleStopGeneration = useCallback(() => {
+    llmRef.current?.abortActiveGeneration()
+    setStatus('ready')
+  }, [])
+  const handleVoiceRecordedClick = useCallback(
+    (blob: Blob, dur: number) => {
+      void handleVoiceRecorded(blob, dur)
+    },
+    [handleVoiceRecorded],
+  )
+  const handleVoiceError = useCallback((msg: string) => setGlobalError(msg), [])
+
   return (
     <div class={`app-shell${gpuDecision.softenVisualEffects ? ' gpu-busy' : ''}`}>
       <Header
@@ -2071,6 +2180,7 @@ export function App() {
         onOpenSettings={() => {
           setSettingsTab('base')
           setSettingsOpen(true)
+          void refreshComponentsAndStorage()
         }}
       />
 
@@ -2104,25 +2214,16 @@ export function App() {
           targetFps={gpuDecision.targetFps}
           loadReason={gpuDecision.reason}
           selfieFlashSeq={selfieFlashSeq}
-          intentCatalog={intentRegistryRef.current!.getCatalog()}
-          onSelectIntentExample={(example) => setDraft(example)}
+          intentCatalog={intentCatalog}
+          onSelectIntentExample={handleSelectIntentExample}
           onWebGlContextLostChange={setWebglContextLost}
-          onSelectScene={(stageScene) => handleUpdatePrefs({ stageScene })}
-          onSelectTimeOfDay={(stageTimeOfDay) => handleUpdatePrefs({ stageTimeOfDay })}
-          onSelectWeather={(stageWeather) => handleUpdatePrefs({ stageWeather })}
-          onSelectAmbientSound={(ambientSound) => handleUpdatePrefs({ ambientSound })}
+          onSelectScene={handleSelectScene}
+          onSelectTimeOfDay={handleSelectTimeOfDay}
+          onSelectWeather={handleSelectWeather}
+          onSelectAmbientSound={handleSelectAmbientSound}
           onStopFocusTimer={stopFocusTimer}
-          onInteractEmotion={(next) => {
-            setEmotion(next)
-            if (next === 'smitten' || next === 'shy' || next === 'laugh') {
-              addBondPoints(2)
-            }
-          }}
-          onPoke={() => {
-            const next = characterAdapter.poke()
-            setEmotion(next)
-            addBondPoints(2)
-          }}
+          onInteractEmotion={handleInteractEmotion}
+          onPoke={handlePoke}
         />
 
         <section class="chat-sheet" aria-label="Chat">
@@ -2134,7 +2235,7 @@ export function App() {
             showTranscriptDefault={prefs.showTranscripts}
             isAnonymousChat={isAnonymousChat}
             language={prefs.language}
-            onTogglePlay={(id) => void handleTogglePlay(id)}
+            onTogglePlay={handleTogglePlayClick}
             onSeek={handleSeek}
           />
 
@@ -2183,14 +2284,9 @@ export function App() {
           />
 
           <InputBar
-            draft={draft}
-            onDraftChange={setDraft}
-            pendingImages={pendingImages.map((img) => ({
-              id: img.id,
-              name: img.name,
-              thumbnailDataUrl: img.thumbnailDataUrl,
-            }))}
-            onSelectImages={(files) => void handleSelectImages(files)}
+            externalDraft={externalDraft}
+            pendingImages={pendingImagePreviews}
+            onSelectImages={handleSelectImagesClick}
             onRemoveImage={handleRemoveImage}
             llmReady={onboardingState.llmReady}
             degradedMode={onboardingState.degradedMode}
@@ -2199,13 +2295,12 @@ export function App() {
             micAvailable={capabilities?.hasMediaRecorder ?? true}
             language={prefs.language}
             onSend={handleSend}
-            onStopGeneration={() => {
-              llmRef.current?.abortActiveGeneration()
-              setStatus('ready')
-            }}
-            onVoiceRecorded={(blob, dur) => void handleVoiceRecorded(blob, dur)}
+            onTypingChange={handleTypingChange}
+            onTypingPulse={handleTypingPulse}
+            onStopGeneration={handleStopGeneration}
+            onVoiceRecorded={handleVoiceRecordedClick}
             onRecordingChange={setIsRecordingVoice}
-            onVoiceError={(msg) => setGlobalError(msg)}
+            onVoiceError={handleVoiceError}
           />
         </section>
       </main>

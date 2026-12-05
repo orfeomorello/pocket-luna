@@ -1,6 +1,9 @@
+import { memo } from 'preact/compat'
 import { useRef, useState } from 'preact/hooks'
 import type { PlaybackState } from '../audio/audioPlayback'
 import { t, type Language } from '../utils/i18n'
+
+const DEFAULT_WAVEFORM: number[] = Array.from({ length: 30 }, () => 0.35)
 
 interface AudioBubbleProps {
   messageId: string
@@ -21,10 +24,10 @@ function formatMmSs(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
-export function AudioBubble(props: AudioBubbleProps) {
+export const AudioBubble = memo(function AudioBubble(props: AudioBubbleProps) {
   const {
     messageId,
-    waveform = Array.from({ length: 30 }, () => 0.35),
+    waveform = DEFAULT_WAVEFORM,
     duration = 0,
     transcript,
     showTranscriptDefault,
@@ -168,4 +171,4 @@ export function AudioBubble(props: AudioBubbleProps) {
       {expanded && transcript && <div style={{ fontSize: '0.8rem', opacity: 0.9 }}>{transcript}</div>}
     </div>
   )
-}
+})

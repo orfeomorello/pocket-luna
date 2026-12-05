@@ -17,6 +17,30 @@ const PREAMBLE_PATTERNS = [
   /^ecco\s+un\s+riassunto[:\s-]*/i,
 ]
 
+/** Cap total source tokens sent into background summarization so rebuilds never cause huge WebGPU prefills. */
+export const MAX_SUMMARY_SOURCE_TOKENS = 1200
+
+export function selectBoundedSummaryMessages(
+  messages: Message[],
+  tokenCounter: TokenCounter,
+  maxTokens = MAX_SUMMARY_SOURCE_TOKENS,
+): Message[] {
+  if (messages.length === 0) return []
+  const picked: Message[] = []
+  let total = 0
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!
+    const cost = tokenCounter.count(m.content) + 6
+    if (picked.length > 0 && total + cost > maxTokens) {
+      break
+    }
+    picked.push(m)
+    total += cost
+  }
+  picked.reverse()
+  return picked
+}
+
 export function shouldSummarize(
   overflowMessages: Message[],
   tokenCounter: TokenCounter,
@@ -92,8 +116,16 @@ export class RollingSummaryManager {
     llmBridge: LlmBridge
     customSummaryPrompt?: string
     forceRebuild?: boolean
+    onMessagesArchived?: (ids: string[]) => void
   }): Promise<SummaryRecord | null> {
-    const { conversationId, overflowMessages, llmBridge, customSummaryPrompt, forceRebuild } = params
+    const {
+      conversationId,
+      overflowMessages,
+      llmBridge,
+      customSummaryPrompt,
+      forceRebuild,
+      onMessagesArchived,
+    } = params
     const unarchived = overflowMessages.filter((m) => m.role !== 'system' && !m.archived)
 
     if (!forceRebuild && !shouldSummarize(unarchived, this.tokenCounter)) {
@@ -129,19 +161,25 @@ export class RollingSummaryManager {
       return latest
     }
 
+    const boundedSources = selectBoundedSummaryMessages(
+      sourceMessages,
+      this.tokenCounter,
+      MAX_SUMMARY_SOURCE_TOKENS,
+    )
+
     const lines: string[] = []
     if (!isRebuild && latest?.content) {
       lines.push(`RIASSUNTO PRECEDENTE:\n${latest.content}\n`)
     }
     lines.push(
-      ...sourceMessages.map(
+      ...boundedSources.map(
         (m) => `${m.role === 'user' ? 'Utente' : 'Companion'}: ${m.content}`,
       ),
     )
 
     const template = customSummaryPrompt?.trim() || ROLLING_SUMMARY_PROMPT
     const prompt = template.replace('{testo}', lines.join('\n'))
-    const rawSummary = await llmBridge.summarize(sourceMessages, prompt)
+    const rawSummary = await llmBridge.summarize(boundedSources, prompt)
     const cleaned = cleanSummaryOutput(rawSummary, this.tokenCounter, this.maxTokens)
 
     if (!cleaned) {
@@ -152,7 +190,7 @@ export class RollingSummaryManager {
       id: crypto.randomUUID(),
       conversationId,
       content: cleaned,
-      sourceMessageIds: sourceMessages.map((m) => m.id),
+      sourceMessageIds: boundedSources.map((m) => m.id),
       generation: nextGeneration,
       tokenCount: this.tokenCounter.count(cleaned),
       createdAt: Date.now(),
@@ -165,6 +203,9 @@ export class RollingSummaryManager {
         await this.db.messages.where('id').anyOf(idsToArchive).modify({ archived: true })
       }
     })
+    if (idsToArchive.length > 0) {
+      onMessagesArchived?.(idsToArchive)
+    }
 
     return record
   }
