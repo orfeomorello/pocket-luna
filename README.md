@@ -45,6 +45,13 @@ npm run build && npx surge dist <your-test-name>.surge.sh
 ```
 Reusing the same subdomain preserves the OPFS model cache and IndexedDB data across deploys. Always open the URL over **HTTPS** (`https://<your-test-name>.surge.sh`)—HTTPS is required for WebGPU, OPFS, microphone access, and Service Workers.
 
+## Credits & Built With
+Pocket Luna is made possible by these open-source projects and models:
+- **[Gemma 4](https://ai.google.dev/gemma)** by Google, with ONNX WebGPU/WASM builds by **[onnx-community](https://huggingface.co/onnx-community/gemma-4-E2B-it-ONNX)** on Hugging Face
+- **[Transformers.js](https://github.com/huggingface/transformers.js)** (`@huggingface/transformers`) & **[ONNX Runtime Web](https://onnxruntime.ai/)** for 100% client-side multimodal inference
+- **[iki](https://www.npmjs.com/package/@ikijs/engine)** (`@ikijs/engine` & `@ikijs/format`) for WebGL2 2.5D character rigging, expressions, and physics
+- **[Preact](https://preactjs.com/)**, **[Vite](https://vite.dev/)**, and **[Dexie.js](https://dexie.org/)** for the lightweight mobile-first UI and local IndexedDB persistence
+
 ## License
 Source code is released under the **[MIT License](LICENSE)** (compatible with all MIT / Apache-2.0 dependencies). **Gemma 4** model weights are not included in this repository; they are downloaded directly by the user's browser from Hugging Face and remain subject to Google's Gemma License terms.
 
