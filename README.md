@@ -1,6 +1,25 @@
+<p align="center">
+  <img src="media/banner.png" alt="Pocket Luna — 100% Offline 2.5D AI Companion" width="100%" />
+</p>
+
 # Pocket Luna
 
 A **100% offline, mobile-first, privacy-first** web app to chat with an animated 2.5D anime AI companion directly in your browser (WebGPU/WASM).
+
+## Preview
+
+<table>
+  <tr>
+    <td width="68%" align="center">
+      <img src="media/screenshot-desktop.webp" alt="Pocket Luna desktop view" width="100%" />
+      <br /><sub><b>Desktop</b> — 2.5D live stage + offline Gemma 4 chat</sub>
+    </td>
+    <td width="32%" align="center">
+      <img src="media/screenshot-mobile.webp" alt="Pocket Luna mobile view" width="100%" />
+      <br /><sub><b>Mobile</b> — mobile-first layout &amp; 2.5D rig</sub>
+    </td>
+  </tr>
+</table>
 
 ## Privacy Guarantee
 - **Everything stays on your device** (`IndexedDB` via Dexie, `localStorage`, `OPFS`, and `Cache API`).
