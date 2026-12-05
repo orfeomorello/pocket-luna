@@ -14,6 +14,7 @@ import { MemoryBank, formatMemoryBank } from './ai/context/memoryBank'
 import {
   DEFAULT_SYSTEM_PROMPT_TEMPLATE,
   formatCompanionPresenceContext,
+  formatLanguageDirective,
   formatLocalTimeContext,
   renderSystemPrompt,
 } from './ai/context/prompts'
@@ -1261,12 +1262,16 @@ export function App() {
         trimmed ||
         (images
           ? images.length > 1
-            ? prefs.language === 'en'
-              ? 'Describe these images.'
-              : 'Descrivi queste immagini.'
-            : prefs.language === 'en'
-              ? 'Describe this image.'
-              : 'Descrivi questa immagine.'
+            ? prefs.language === 'ja'
+              ? 'これらの画像を説明して。'
+              : prefs.language === 'en'
+                ? 'Describe these images.'
+                : 'Descrivi queste immagini.'
+            : prefs.language === 'ja'
+              ? 'この画像を説明して。'
+              : prefs.language === 'en'
+                ? 'Describe this image.'
+                : 'Descrivi questa immagine.'
           : '')
 
       let userMessageId = opts?.existingUserMessageId
@@ -1421,9 +1426,11 @@ export function App() {
         }
 
         const fallbackText =
-          prefs.language === 'en'
-            ? "I'm in reduced mode right now (local brain not downloaded yet), but I'm still here with you!"
-            : 'Sono in modalità ridotta al momento (il cervello locale non è ancora scaricato), ma sono comunque qui con te!'
+          prefs.language === 'ja'
+            ? '今は簡易モードです（ローカルAIはまだダウンロードされていません）が、ここにいるよ！'
+            : prefs.language === 'en'
+              ? "I'm in reduced mode right now (local brain not downloaded yet), but I'm still here with you!"
+              : 'Sono in modalità ridotta al momento (il cervello locale non è ancora scaricato), ma sono comunque qui con te!'
         const saved = await appendMessage(conversationId, {
           role: 'assistant',
           content: shouldReplyAsVoice ? '' : fallbackText,
@@ -1531,7 +1538,8 @@ export function App() {
 
         const baseL0 = renderSystemPrompt(activeCharacter.systemPrompt, activeCharacter.name)
         const resolvedTime = resolveTimeOfDay(effectiveTimeOfDay)
-        const l0 = `${baseL0}\n${formatLocalTimeContext(prefs.language)}\n${formatCompanionPresenceContext(
+        const langDirective = formatLanguageDirective(prefs.language)
+        const l0 = `${baseL0}${langDirective ? `\n${langDirective}` : ''}\n${formatLocalTimeContext(prefs.language)}\n${formatCompanionPresenceContext(
           prefs.language,
           effectiveScene,
           resolvedTime,
@@ -1601,7 +1609,11 @@ export function App() {
 
         let finalText =
           normalized.text ||
-          (prefs.language === 'en' ? "I'm here, tell me!" : 'Eccomi, dimmi pure!')
+          (prefs.language === 'ja'
+            ? 'うん、ここにいるよ！話して？'
+            : prefs.language === 'en'
+              ? "I'm here, tell me!"
+              : 'Eccomi, dimmi pure!')
 
         if (shouldAttachSelfie && isAiPhotoRefusal(finalText)) {
           finalText = buildSelfieFallbackCaption(prefs.language, replyEmotion)

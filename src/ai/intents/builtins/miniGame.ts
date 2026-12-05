@@ -53,8 +53,8 @@ export const miniGameIntent: CompanionIntent<MiniGameParams> = {
   priority: 72,
   meta: {
     icon: '🎲',
-    title: { it: 'Mini-giochi (dado, moneta, morra)', en: 'Mini-games (dice, coin, RPS)' },
-    example: { it: 'Giochiamo a sasso carta forbice: scelgo forbice!', en: 'Roll a d20!' },
+    title: { it: 'Mini-giochi (dado, moneta, morra)', en: 'Mini-games (dice, coin, RPS)', ja: 'ミニゲーム（サイコロ・コイン・じゃんけん）' },
+    example: { it: 'Giochiamo a sasso carta forbice: scelgo forbice!', en: 'Roll a d20!', ja: 'Roll a d20!' },
   },
   detect(text) {
     if (COIN_RE.test(text)) {

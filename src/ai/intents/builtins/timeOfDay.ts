@@ -6,13 +6,13 @@ export interface ChangeTimeParams {
 }
 
 const TIME_ACTION_RE =
-  /\b(?:metti|cambia|imposta|passa\s+a|facciamo\s+finta\s+che\s+sia|voglio\s+vedere|switch\s+to|change\s+(?:lighting|time)|set\s+(?:lighting|time)|make\s+it)\b/i
+  /\b(?:metti|cambia|imposta|passa\s+a|facciamo\s+finta\s+che\s+sia|voglio\s+vedere|switch\s+to|change\s+(?:lighting|time)|set\s+(?:lighting|time)|make\s+it)\b|にして|に変えて/i
 
 const TIME_MATCHERS: Array<{ timeOfDay: StageTimeOfDay; re: RegExp }> = [
-  { timeOfDay: 'morning', re: /\b(?:mattin[ao]|alba|giorno|luce\s+del\s+mattino|morning|daytime)\b/i },
-  { timeOfDay: 'sunset', re: /\b(?:tramonto|sera|golden\s+hour|crepuscolo|sunset|evening)\b/i },
-  { timeOfDay: 'night', re: /\b(?:notte|notturn[ao]|buio|stelle|stellat[oa]|night|nighttime)\b/i },
-  { timeOfDay: 'auto', re: /\b(?:orario\s+automatico|luce\s+automatica|orario\s+reale|auto\s+time|real\s+time)\b/i },
+  { timeOfDay: 'morning', re: /\b(?:mattin[ao]|alba|giorno|luce\s+del\s+mattino|morning|daytime)\b|朝/i },
+  { timeOfDay: 'sunset', re: /\b(?:tramonto|sera|golden\s+hour|crepuscolo|sunset|evening)\b|夕方|夕焼け/i },
+  { timeOfDay: 'night', re: /\b(?:notte|notturn[ao]|buio|stelle|stellat[oa]|night|nighttime)\b|夜/i },
+  { timeOfDay: 'auto', re: /\b(?:orario\s+automatico|luce\s+automatica|orario\s+reale|auto\s+time|real\s+time)\b|自動/i },
 ]
 
 const TIME_LABELS_IT: Record<StageTimeOfDay, string> = {
@@ -34,8 +34,8 @@ export const changeTimeIntent: CompanionIntent<ChangeTimeParams> = {
   priority: 85,
   meta: {
     icon: '🌇',
-    title: { it: 'Cambia luce / orario', en: 'Change lighting' },
-    example: { it: 'Metti la luce del tramonto', en: 'Switch lighting to sunset' },
+    title: { it: 'Cambia luce / orario', en: 'Change lighting', ja: '時間帯・光を変える' },
+    example: { it: 'Metti la luce del tramonto', en: 'Switch lighting to sunset', ja: '夕方の光にして' },
   },
   detect(text) {
     if (!TIME_ACTION_RE.test(text)) return null

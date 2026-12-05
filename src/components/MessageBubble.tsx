@@ -36,7 +36,7 @@ export const MessageBubble = memo(function MessageBubble({
   const [previewIdx, setPreviewIdx] = useState<number | null>(null)
   const roleClass = message.role === 'user' ? 'user' : 'assistant'
   const timeLabel = new Date(message.createdAt).toLocaleTimeString(
-    language === 'en' ? 'en-US' : 'it-IT',
+    language === 'ja' ? 'ja-JP' : language === 'en' ? 'en-US' : 'it-IT',
     {
       hour: '2-digit',
       minute: '2-digit',

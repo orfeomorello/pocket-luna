@@ -1,3 +1,4 @@
+import type { Language } from '../../../utils/i18n'
 import type { CompanionIntent } from '../types'
 
 export interface FocusTimerParams {
@@ -15,7 +16,11 @@ const TIMER_START_RE =
 const POMODORO_DEFAULT_RE =
   /\b(?:iniziamo|avvia|metti|facciamo|start)\s+(?:un\s+|a\s+)?pomodoro\b/i
 
-function formatDurationHuman(sec: number, lang: 'it' | 'en'): string {
+function formatDurationHuman(sec: number, lang: Language): string {
+  if (lang === 'ja') {
+    if (sec < 60) return `${sec}秒`
+    return `${Math.round(sec / 60)}分`
+  }
   if (sec < 60) return lang === 'en' ? `${sec} seconds` : `${sec} secondi`
   const mins = Math.round(sec / 60)
   if (mins === 1) return lang === 'en' ? '1 minute' : '1 minuto'
@@ -27,8 +32,8 @@ export const focusTimerIntent: CompanionIntent<FocusTimerParams> = {
   priority: 78,
   meta: {
     icon: '⏱️',
-    title: { it: 'Timer / Pomodoro', en: 'Focus Timer' },
-    example: { it: 'Metti un timer di 25 minuti per studiare', en: 'Set a 25 minute timer for studying' },
+    title: { it: 'Timer / Pomodoro', en: 'Focus Timer', ja: 'タイマー・ポモドーロ' },
+    example: { it: 'Metti un timer di 25 minuti per studiare', en: 'Set a 25 minute timer for studying', ja: '25分のタイマーをセットして' },
   },
   detect(text) {
     if (TIMER_STOP_RE.test(text)) {
@@ -79,20 +84,25 @@ export const focusTimerIntent: CompanionIntent<FocusTimerParams> = {
     if (params.action === 'stop') {
       return {
         text:
-          lang === 'en'
-            ? 'Timer stopped! Whenever you want to start another one, just tell me.'
-            : 'Timer fermato! Quando vuoi farne partire un altro dimmelo pure.',
+          lang === 'ja'
+            ? 'タイマーを止めたよ！また始めたくなったら言ってね。'
+            : lang === 'en'
+              ? 'Timer stopped! Whenever you want to start another one, just tell me.'
+              : 'Timer fermato! Quando vuoi farne partire un altro dimmelo pure.',
         emotion: 'smile',
       }
     }
     const dur = formatDurationHuman(params.durationSec, lang)
     const lbl = params.label ? ` per ${params.label}` : ''
     const lblEn = params.label ? ` for ${params.label}` : ''
+    const lblJa = params.label ? `（${params.label}）` : ''
     return {
       text:
-        lang === 'en'
-          ? `Timer set for ${dur}${lblEn}! Focus time — I'll chime when it's done!`
-          : `Timer avviato da ${dur}${lbl}! Ti tengo compagnia e ti avviso io appena suona!`,
+        lang === 'ja'
+          ? `${dur}${lblJa}のタイマーをスタートしたよ！時間になったら知らせるね！`
+          : lang === 'en'
+            ? `Timer set for ${dur}${lblEn}! Focus time — I'll chime when it's done!`
+            : `Timer avviato da ${dur}${lbl}! Ti tengo compagnia e ti avviso io appena suona!`,
       emotion: 'wink',
     }
   },

@@ -1,4 +1,5 @@
 import { sanitizeTextForSpeech } from './responseNormalizer'
+import type { Language } from '../utils/i18n'
 import type { VoiceId } from '../utils/preferences'
 
 export interface TtsVoiceInfo {
@@ -12,7 +13,7 @@ export interface TtsSpeakOptions {
   speed: number
   pitch: number
   emotion?: string
-  language?: 'it' | 'en'
+  language?: Language
   /** Optional normalized start offset (0..1) for seeking within speech-backed bubbles. */
   startRatio?: number
 }
@@ -40,6 +41,12 @@ const FEMALE_VOICE_HINTS = [
   'ava',
   'emma',
   'zira',
+  'nanami',
+  'haruka',
+  'ayumi',
+  'kyoko',
+  'o-ren',
+  'sayaka',
   'female',
 ]
 
@@ -57,6 +64,10 @@ const MALE_VOICE_HINTS = [
   'andrew',
   'david',
   'brian',
+  'keita',
+  'ichiro',
+  'otoya',
+  'hattori',
   'male',
 ]
 
@@ -68,9 +79,9 @@ const HIGH_QUALITY_HINTS = ['natural', 'neural', 'online', 'google', 'enhanced',
 export function selectBestSystemVoice<T extends SpeechVoiceLike>(
   voices: readonly T[],
   voiceId: VoiceId,
-  language: 'it' | 'en' = 'it',
+  language: Language = 'it',
 ): T | null {
-  const langPrefix = language === 'en' ? 'en' : 'it'
+  const langPrefix = language === 'en' ? 'en' : language === 'ja' ? 'ja' : 'it'
   const matching = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix))
   if (matching.length === 0) return null
 
@@ -87,6 +98,7 @@ export function selectBestSystemVoice<T extends SpeechVoiceLike>(
     if (oppositeHints.some((h) => low.includes(h))) score -= 6
     if (HIGH_QUALITY_HINTS.some((h) => low.includes(h))) score += 4
     if (language === 'it' && v.lang.toLowerCase() === 'it-it') score += 2
+    if (language === 'ja' && v.lang.toLowerCase() === 'ja-jp') score += 2
     if (language === 'en' && (v.lang.toLowerCase() === 'en-us' || v.lang.toLowerCase() === 'en-gb')) {
       score += 2
     }
@@ -202,7 +214,7 @@ export class WebSpeechTtsEngine {
 
       const lang = opts.language ?? 'it'
       const utter = new SpeechSynthesisUtterance(slice)
-      utter.lang = lang === 'en' ? 'en-US' : 'it-IT'
+      utter.lang = lang === 'en' ? 'en-US' : lang === 'ja' ? 'ja-JP' : 'it-IT'
       utter.rate = Math.max(0.6, Math.min(1.6, opts.speed))
       utter.pitch = Math.max(
         0.6,

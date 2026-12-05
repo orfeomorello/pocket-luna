@@ -1,52 +1,52 @@
 # Pocket Luna
 
-Un'applicazione web **100% offline, mobile-first e privata** per conversare con un personaggio AI animato 2.5D in stile anime soft direttamente nel browser (WebGPU/WASM).
+A **100% offline, mobile-first, privacy-first** web app to chat with an animated 2.5D anime AI companion directly in your browser (WebGPU/WASM).
 
-## Garanzia di Privacy
-- **Tutto resta sul tuo dispositivo** (`IndexedDB` via Dexie, `localStorage` e `Cache API`).
-- **Zero server, zero account, zero analytics, zero tracking**.
-- Puoi **esportare** l'intero stato dell'app o la sola memoria in JSON leggibile, **importare** un backup o **cancellare tutto con un tocco**.
+## Privacy Guarantee
+- **Everything stays on your device** (`IndexedDB` via Dexie, `localStorage`, `OPFS`, and `Cache API`).
+- **Zero servers, zero accounts, zero analytics, zero tracking**.
+- You can **export** the full app state or memory bank as readable JSON, **import** a backup, or **wipe everything in one tap**.
 
-## Architettura
-- **UI**: Preact + Vite + CSS mobile-first ispirato a NariYume (tema chiaro/scuro automatico, IT/EN, chat normale e chat anonima in RAM, lazy-loading di modali e asset del personaggio, paginazione chat).
-- **LLM multimodale locale**: `@huggingface/transformers` v4.3.2 (`onnx-community/gemma-4-E2B-it-ONNX` `q4f16` predefinito ~3.38 GB, o `onnx-community/gemma-4-E2B-it-qat-mobile-ONNX` `q2f16` ~2.57 GB in Avanzate per dispositivi con poca RAM) in Web Worker dedicato con cache OPFS (`models-cache`), **caricamento serializzato 1 sessione ONNX alla volta** (`src/ai/sessionLoadCoordinator.ts`) per dimezzare il picco RAM su Android, trasferimenti zero-copy (`Transferable`), supporto fino a **10 foto** per messaggio con memoria visiva multi-turno e **KV-cache preservata** tra i turni. Sampling ufficiale Gemma 4 (`temperature: 1.0, top_k: 64, top_p: 0.95`).
-- **GPU Load Governor (`src/utils/gpuGovernor.ts`)**: coordina WebGL2 e WebGPU per evitare crash e picchi GPU (montaggio WebGL2 differito durante caricamento/compilazione ONNX, modalità `eco` leggera a 18 FPS durante l'inferenza così il personaggio resta vivo, cooldown post-generazione, task AI in background sospesi a scheda nascosta, **auto-pausa configurabile in background** con default a `60s` su mobile per liberare la RAM WebGPU/ONNX e risveglio su richiesta/primo messaggio, e rilascio VRAM/KV-cache in modalità desktop).
-- **Contesto a 4 livelli (`src/ai/context/`)**:
-  - `L0`: System prompt + data/ora locale + presenza/scena/meteo + livello di sintonia (mai troncato)
-  - `L1`: Memory Bank strutturato (disattivato di default, attivabile in Impostazioni)
-  - `L2`: Rolling Summary in background con rebuild periodico anti-drift
-  - `L3`: Finestra recente con taglio su confine di turno utente
-- **Personaggio 2.5D (`src/character/`)**: `@ikijs/engine` + `@ikijs/format` (MIT) con personaggio built-in **Luna** in formato WebP leggero, 16 espressioni facciali, lip-sync, gaze tracking, fisica dei capelli, **8 scenari** (Café, Stanza, Sakura, Spiaggia, Libreria, Terrazza, Pizzeria italiana, Neutro), luci dinamiche, **meteo CSS** (pioggia/neve), **suoni d'ambiente procedurali** via Web Audio API (0 KB di MP3) e livello di **sintonia**. Supporto opzionale secondario a `livliv` mode. Pipeline Python per generare rig 2.5D in `scripts/generate_iki_character.py` (vedi `docs/ANIME-CHARACTER-WORKFLOW.md`).
-- **Substrato modulare di Intent (`src/ai/intents/`)**: registro estensibile (con guida discreta in alto a destra e tap-per-provare) per selfie in chat, cambio scena/luce/meteo, suoni d'ambiente, ora/data esatta, timer/Pomodoro con avviso sonoro, **Tris interattivo (`❌⭕`)**, mini-giochi equi (dado, moneta, scelta, sasso-carta-forbice), espressioni, memoria esplicita, controllo voce e buonanotte/auto-pausa.
-- **Voce (`src/ai/tts.ts`, `src/audio/waveform.ts`, `src/components/VoiceRecorder.tsx`)**:
-  - **Input vocale**: registrazione microfono con DSP (`echoCancellation`, `noiseSuppression`, `autoGainControl`), rimozione DC-offset, trim dei silenzi e normalizzazione sicura; pipeline **Trascrivi prima (ASR greedy) → Rispondi in testo** (con fallback automatico ad audio diretto se la trascrizione è vuota) per mantenere la stessa qualità della chat scritta e preservare la KV-cache.
-  - **Output vocale**: `WebSpeechTtsEngine` locale con selezione automatica della migliore voce di sistema (Neural/Natural/Online) in bolle `AudioBubble` stile WhatsApp/Telegram con trascrizione comprimibile.
+## Architecture
+- **UI**: Preact + Vite + mobile-first CSS (automatic light/dark theme, **auto-detected IT / EN / JA** with English fallback and in-app language switcher, normal and in-RAM anonymous chat, lazy-loaded modals and character assets, chat pagination).
+- **Local Multimodal LLM**: `@huggingface/transformers` v4.3.2 (`onnx-community/gemma-4-E2B-it-ONNX` `q4f16` default ~3.38 GB, or `onnx-community/gemma-4-E2B-it-qat-mobile-ONNX` `q2f16` ~2.57 GB in Advanced settings for lower-RAM devices) in a dedicated Web Worker with OPFS caching (`models-cache`), **serialized 1-session-at-a-time ONNX loading** (`src/ai/sessionLoadCoordinator.ts`) to cut mobile peak RAM in half, zero-copy `Transferable` handoffs, up to **10 attached photos** per message with multi-turn visual memory, and **preserved KV-cache** across turns. Uses official Gemma 4 sampling (`temperature: 1.0, top_k: 64, top_p: 0.95`).
+- **GPU Load Governor (`src/utils/gpuGovernor.ts`)**: coordinates WebGL2 and WebGPU to prevent mobile crashes and GPU spikes (deferred WebGL2 mount during ONNX load/compile, lightweight 18 FPS `eco` mode during inference so the companion stays alive, post-generation cooldown, suspended background AI tasks when hidden, and **configurable background auto-sleep** defaulting to `60s` on mobile to free WebGPU/ONNX RAM with instant wake-on-demand).
+- **4-Level Context Engine (`src/ai/context/`)**:
+  - `L0`: System prompt + language directive + local date/time + visual presence/scene/weather + bond tier (never truncated)
+  - `L1`: Structured Memory Bank (off by default, toggleable in Settings)
+  - `L2`: Background Rolling Summary with periodic anti-drift rebuild
+  - `L3`: Recent message window trimmed cleanly on user turn boundaries
+- **2.5D Character Engine (`src/character/`)**: `@ikijs/engine` + `@ikijs/format` (MIT) with built-in **Luna** in lightweight WebP format, 16 facial expressions, lip-sync, gaze tracking, hair physics, **8 scenes** (Café, Room, Sakura, Beach, Library, Rooftop, Italian Pizzeria, Neutral), dynamic lighting, **CSS weather** (rain/snow), **procedural ambient audio** via Web Audio API (0 KB MP3s), and a **bond progression** system. Automatic folder-based character roster (`public/characters/<slug>/`) with Python 2.5D rig generator in `scripts/generate_iki_character.py` (see [docs/ANIME-CHARACTER-WORKFLOW.md](docs/ANIME-CHARACTER-WORKFLOW.md)).
+- **Modular Intent Substrate (`src/ai/intents/`)**: extensible registry (with a discreet top-right quick-actions guide and tap-to-try examples) for in-chat selfies, scene/lighting/weather switching, ambient sounds, exact date/time, focus timer/Pomodoro with audio chime, **interactive Tic-Tac-Toe (`❌⭕`)**, fair mini-games (dice, coin flip, picker, rock-paper-scissors), expressions, explicit memory, voice mode control, and goodnight/auto-sleep.
+- **Voice (`src/ai/tts.ts`, `src/audio/waveform.ts`, `src/components/VoiceRecorder.tsx`)**:
+  - **Voice input**: microphone recording with DSP (`echoCancellation`, `noiseSuppression`, `autoGainControl`), DC-offset removal, silence trimming, and safe normalization; **transcribe-first (greedy ASR) → text reply** pipeline (with automatic fallback to direct audio if transcription is empty) to preserve full reply quality and KV-cache.
+  - **Voice output**: local `WebSpeechTtsEngine` with automatic best system voice selection (Neural/Natural/Online for IT/EN/JA) rendered in WhatsApp/Telegram-style `AudioBubble`s with collapsible transcripts.
 
-## Come aggiungere un personaggio `.iki` o estendere le espressioni
-1. Apri il pannello **Personaggio** (tap sul nome in alto a sinistra).
-2. Usa **Carica file `.iki`** per importare un modello conforme a `@ikijs/format`, oppure **Crea personaggio da immagine (Auto-Rig)** per generare un `.iki` animato da una PNG/JPG/WebP locale.
-3. Per aggiungere nuove espressioni al modello built-in, aggiornale in `scripts/generate_iki_character.py` (rigenerando `public/characters/luna/luna.iki`) oppure nel tuo file `.iki` personalizzato, e aggiungi l'ID corrispondente in `CANONICAL_EMOTIONS` (`src/ai/responseNormalizer.ts`).
+## Adding a Custom `.iki` Character
+1. Open the **Character** panel (tap the character name in the top-left corner).
+2. Use **Load `.iki` file** to import a `@ikijs/format`-compliant model, or **Create character from image (Auto-Rig)** to generate an animated `.iki` from a local PNG/JPG/WebP.
+3. To add a built-in character folder to the app roster without touching TypeScript, follow [docs/ANIME-CHARACTER-WORKFLOW.md](docs/ANIME-CHARACTER-WORKFLOW.md).
 
-## Sviluppo e Verifica
+## Development & Verification
 ```bash
 npm install
-npm run dev        # Avvio sviluppo locale
-npm run typecheck  # Verifica TypeScript
-npm test           # Test unitari e di integrazione (Vitest)
-npm run build      # Build statico di produzione in dist/
+npm run dev        # Start local dev server
+npm run typecheck  # TypeScript check
+npm test           # Unit & integration tests (Vitest)
+npm run build      # Production static build in dist/
 ```
 
-## Hosting Statico
-Il bundle `dist/` è 100% statico e compatibile con GitHub Pages, Netlify, Cloudflare Pages, Codeberg Pages o equivalente senza cookie né script iniettati.
+## Static Hosting
+The `dist/` bundle is 100% static and works on GitHub Pages, Netlify, Cloudflare Pages, Codeberg Pages, or any HTTPS static host with no cookies or injected scripts.
 
-### Pubblicazione rapida di test su Surge.sh
+### Quick test deploy on Surge.sh
 ```bash
-npm run build && npx surge dist <tuo-nome-test>.surge.sh
+npm run build && npx surge dist <your-test-name>.surge.sh
 ```
-Passando lo stesso sottodominio fisso mantieni la cache OPFS dei modelli e i dati in IndexedDB tra un deploy e l'altro. Apri l'URL in **HTTPS** (`https://<tuo-nome-test>.surge.sh`): HTTPS è necessario per WebGPU, OPFS, microfono e Service Worker.
+Reusing the same subdomain preserves the OPFS model cache and IndexedDB data across deploys. Always open the URL over **HTTPS** (`https://<your-test-name>.surge.sh`)—HTTPS is required for WebGPU, OPFS, microphone access, and Service Workers.
 
-## Licenza
-Codice sorgente rilasciato sotto licenza **[MIT](LICENSE)** (compatibile con tutte le dipendenze MIT / Apache-2.0). I pesi dei modelli **Gemma 4** non sono inclusi in questo repository: vengono scaricati direttamente dal browser da Hugging Face e restano soggetti ai termini di licenza Gemma di Google.
+## License
+Source code is released under the **[MIT License](LICENSE)** (compatible with all MIT / Apache-2.0 dependencies). **Gemma 4** model weights are not included in this repository; they are downloaded directly by the user's browser from Hugging Face and remain subject to Google's Gemma License terms.
 
 ## Disclaimer
-Software fornito "as-is" senza garanzie. Il companion AI non sostituisce consulenza medica, psicologica, legale o fiscale.
+Software is provided "as-is" without warranties. This AI companion does not replace medical, psychological, legal, or financial advice.

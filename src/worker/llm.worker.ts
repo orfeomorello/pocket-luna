@@ -60,7 +60,7 @@ export type LlmWorkerInbound =
       type: 'transcribe'
       requestId: string
       audioPcm16k: Float32Array
-      language?: 'it' | 'en'
+      language?: 'it' | 'en' | 'ja'
     }
   | {
       type: 'summarize'
@@ -868,9 +868,11 @@ self.onmessage = (event: MessageEvent<LlmWorkerInbound>) => {
           })
         } else if (msg.type === 'transcribe') {
           const promptText =
-            msg.language === 'en'
-              ? 'Transcribe everything spoken in this audio verbatim in English with proper punctuation. Output only the transcribed text, with no commentary or quotes.'
-              : 'Trascrivi fedelmente in italiano tutto ciò che viene detto in questo audio, con la punteggiatura corretta. Restituisci solo il testo trascritto, senza commenti né virgolette.'
+            msg.language === 'ja'
+              ? 'この音声で話されている内容を、句読点を含めて日本語で正確に文字起こししてください。文字起こし結果のみを出力し、コメントや引用符は付けないでください。'
+              : msg.language === 'en'
+                ? 'Transcribe everything spoken in this audio verbatim in English with proper punctuation. Output only the transcribed text, with no commentary or quotes.'
+                : 'Trascrivi fedelmente in italiano tutto ciò che viene detto in questo audio, con la punteggiatura corretta. Restituisci solo il testo trascritto, senza commenti né virgolette.'
           const res = await runGeneration({
             requestId: msg.requestId,
             messages: [{ role: 'user', content: promptText }],

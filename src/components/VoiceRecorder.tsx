@@ -50,9 +50,11 @@ export function VoiceRecorder({
     if (disabled || recording) return
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       onError?.(
-        language === 'en'
-          ? 'Microphone recording is not supported in this browser.'
-          : 'La registrazione microfono non è supportata in questo browser.',
+        language === 'ja'
+          ? 'このブラウザではマイク録音に対応していません。'
+          : language === 'en'
+            ? 'Microphone recording is not supported in this browser.'
+            : 'La registrazione microfono non è supportata in questo browser.',
       )
       return
     }
@@ -102,9 +104,11 @@ export function VoiceRecorder({
     } catch {
       setRecording(false)
       onError?.(
-        language === 'en'
-          ? 'Microphone permission denied or unavailable.'
-          : 'Permesso microfono negato o non disponibile.',
+        language === 'ja'
+          ? 'マイクの権限が拒否されたか、利用できません。'
+          : language === 'en'
+            ? 'Microphone permission denied or unavailable.'
+            : 'Permesso microfono negato o non disponibile.',
       )
     }
   }

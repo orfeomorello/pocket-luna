@@ -45,8 +45,8 @@ export function ComponentsPanel({
       )}
 
       {components.map((comp) => {
-        const label = language === 'en' ? comp.labelEn : comp.labelIt
-        const purpose = language === 'en' ? comp.purposeEn : comp.purposeIt
+        const label = language === 'it' ? comp.labelIt : comp.labelEn
+        const purpose = language === 'it' ? comp.purposeIt : comp.purposeEn
         const canManage = comp.id === 'gemma4-e2b'
 
         return (

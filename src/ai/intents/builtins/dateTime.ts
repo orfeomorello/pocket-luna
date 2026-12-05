@@ -9,10 +9,10 @@ export interface DateTimeQueryParams {
 }
 
 const TIME_QUERY_RE =
-  /(?:^|\b)(?:che\s+or[ae]\s+(?:è|sono|fa)|(?:dimmi|mi\s+dici|mi\s+sai\s+dire|sai\s+dirmi)\s+(?:l['’]ora|che\s+or[ae]\s+(?:è|sono))|sai\s+che\s+or[ae]\s+(?:è|sono)|a\s+che\s+ora\s+siamo|what\s+time\s+is\s+it|tell\s+me\s+the\s+time|current\s+time)(?=$|[\s.,!?;:])/i
+  /(?:^|\b)(?:che\s+or[ae]\s+(?:è|sono|fa)|(?:dimmi|mi\s+dici|mi\s+sai\s+dire|sai\s+dirmi)\s+(?:l['’]ora|che\s+or[ae]\s+(?:è|sono))|sai\s+che\s+or[ae]\s+(?:è|sono)|a\s+che\s+ora\s+siamo|what\s+time\s+is\s+it|tell\s+me\s+the\s+time|current\s+time)(?=$|[\s.,!?;:])|今何時|いま何時/i
 
 const DATE_QUERY_RE =
-  /(?:^|\b)(?:che\s+giorno\s+(?:è|siamo|era|sarà)|che\s+data\s+(?:è|abbiamo|era|sarà)|quanti\s+ne\s+abbiamo|in\s+che\s+(?:mese|anno)\s+siamo|what\s+day\s+(?:is|was|will)\s+it|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?date|what\s+month\s+is\s+it|what\s+year\s+is\s+it)(?=$|[\s.,!?;:])/i
+  /(?:^|\b)(?:che\s+giorno\s+(?:è|siamo|era|sarà)|che\s+data\s+(?:è|abbiamo|era|sarà)|quanti\s+ne\s+abbiamo|in\s+che\s+(?:mese|anno)\s+siamo|what\s+day\s+(?:is|was|will)\s+it|what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?date|what\s+month\s+is\s+it|what\s+year\s+is\s+it)(?=$|[\s.,!?;:])|今日(?:は)?何日|何曜日/i
 
 const RELATIVE_OFFSET_PATTERNS: Array<{ re: RegExp; resolve: (m: RegExpExecArray) => number }> = [
   { re: /\bdopodomani\b|\bday\s+after\s+tomorrow\b/i, resolve: () => 2 },
@@ -30,7 +30,7 @@ const RELATIVE_OFFSET_PATTERNS: Array<{ re: RegExp; resolve: (m: RegExpExecArray
 ]
 
 function formatLocalDateTime(date: Date, lang: Language): { timeStr: string; dateStr: string } {
-  const locale = lang === 'en' ? 'en-US' : 'it-IT'
+  const locale = lang === 'ja' ? 'ja-JP' : lang === 'en' ? 'en-US' : 'it-IT'
   const timeStr = date.toLocaleTimeString(locale, {
     hour: '2-digit',
     minute: '2-digit',
@@ -49,8 +49,8 @@ export const dateTimeIntent: CompanionIntent<DateTimeQueryParams> = {
   priority: 75,
   meta: {
     icon: '🕒',
-    title: { it: 'Ora e data esatta', en: 'Exact clock & date' },
-    example: { it: 'Mi dici che ore sono?', en: 'What time is it?' },
+    title: { it: 'Ora e data esatta', en: 'Exact clock & date', ja: '現在時刻と日付' },
+    example: { it: 'Mi dici che ore sono?', en: 'What time is it?', ja: '今何時？' },
   },
   detect(text) {
     const asksTime = TIME_QUERY_RE.test(text)

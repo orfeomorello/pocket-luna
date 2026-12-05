@@ -11,8 +11,8 @@ export const selfieIntent: CompanionIntent<SelfieIntentParams> = {
   priority: 50,
   meta: {
     icon: '📸',
-    title: { it: 'Selfie in chat', en: 'In-chat selfie' },
-    example: { it: 'Mandami un selfie sorridente!', en: 'Send me a smiling selfie!' },
+    title: { it: 'Selfie in chat', en: 'In-chat selfie', ja: 'チャットで自撮り' },
+    example: { it: 'Mandami un selfie sorridente!', en: 'Send me a smiling selfie!', ja: '笑顔の自撮りを送って！' },
   },
   detect(text, ctx) {
     const res = detectSelfieIntent(text, { hasUserImages: ctx.hasUserImages })

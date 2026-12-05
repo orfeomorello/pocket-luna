@@ -46,6 +46,7 @@ const NORMALIZED_ROSTER: BuiltinCharacterEntry[] = (rawRoster ?? []).map((item) 
   tagline: {
     it: item.tagline?.it ?? item.tagline?.en ?? '',
     en: item.tagline?.en ?? item.tagline?.it ?? '',
+    ja: item.tagline?.ja ?? item.tagline?.en ?? item.tagline?.it ?? '',
   },
   voice: item.voice === 'lorenzo' ? 'lorenzo' : 'chiara',
   speed: typeof item.speed === 'number' ? item.speed : 1.0,

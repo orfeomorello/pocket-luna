@@ -1,4 +1,5 @@
 import type { EmotionId } from './responseNormalizer'
+import type { Language } from '../utils/i18n'
 
 export interface SelfieIntentResult {
   triggered: boolean
@@ -14,8 +15,11 @@ const NEGATIVE_GUARD =
 const USER_OWN_PHOTO_GUARD =
   /\b(?:ti\s+(?:ho\s+)?mandat[oa]|ti\s+mando|ti\s+invio|ho\s+(?:fatto|scattato|trovato|preso)\s+(?:una\s+)?foto|guarda\s+(?:questa|la\s+mia)\s+foto|descrivi\s+(?:questa|la)\s+foto|cosa\s+(?:c'?è|vedi)\s+(?:in|nella)\s+(?:questa\s+)?foto|la\s+mia\s+foto|nella\s+mia\s+foto|i\s+took\s+a\s+(?:photo|pic|picture|selfie)|here(?:'s|\s+is)\s+(?:a|my)\s+(?:photo|pic|picture|selfie)|look\s+at\s+(?:this|my)\s+(?:photo|pic|picture)|describe\s+this\s+(?:photo|pic|picture|image))\b/i
 
-// Direct selfie keywords (Italian + English)
-const SELFIE_WORD = /\b(?:selfie|autoscatto)\b/i
+// Direct selfie keywords (Italian + English + Japanese)
+const SELFIE_WORD = /\b(?:selfie|autoscatto)\b|自撮り|セルフィー/i
+
+const REQUEST_PHOTO_JA =
+  /(?:写真|しゃしん|顔|笑顔).{0,10}(?:撮って|とって|送って|おくって|見せて|みせて|ちょうだい|ください)|(?:撮って|送って|見せて).{0,6}(?:写真|しゃしん)/
 
 // Action + photo/pic patterns directed at the companion
 const REQUEST_PHOTO_IT =
@@ -119,6 +123,7 @@ export function detectSelfieIntent(
     YOUR_PHOTO_EN.test(text) ||
     REQUEST_PHOTO_IT.test(text) ||
     REQUEST_PHOTO_EN.test(text) ||
+    REQUEST_PHOTO_JA.test(text) ||
     SEE_YOU_IT.test(text) ||
     SEE_YOU_EN.test(text)
 
@@ -153,7 +158,25 @@ export function isAiPhotoRefusal(text: string): boolean {
  * Natural in-character fallback caption used ONLY if the LLM slipped into an AI refusal
  * on a turn where a real selfie is being attached.
  */
-export function buildSelfieFallbackCaption(language: 'it' | 'en', emotion: EmotionId): string {
+export function buildSelfieFallbackCaption(language: Language, emotion: EmotionId): string {
+  if (language === 'ja') {
+    switch (emotion) {
+      case 'wink':
+        return 'はい、ウインク付きで今撮ったよ！どうかな？ 😉'
+      case 'shy':
+      case 'embarrassed':
+        return 'もう、わかったよ…あなたのために撮ったんだから、からかわないでね！'
+      case 'laugh':
+        return 'あはは、はい撮れたよ！今の私どう？'
+      case 'smitten':
+        return '今すぐ撮って送るね！気に入ってくれるとうれしいな！'
+      case 'puffed':
+      case 'angry':
+        return 'むぅ、しょうがないな…はい、写真だよ！'
+      default:
+        return 'はい、今撮ったよ！どうかな？'
+    }
+  }
   if (language === 'en') {
     switch (emotion) {
       case 'wink':
@@ -196,9 +219,15 @@ export function buildSelfieFallbackCaption(language: 'it' | 'en', emotion: Emoti
  * (never shown in the UI or stored in IndexedDB) when a selfie request is detected.
  */
 export function buildSelfieTurnCue(
-  language: 'it' | 'en',
+  language: Language,
   requestedEmotion: EmotionId | null,
 ): string {
+  if (language === 'ja') {
+    const emoHint = requestedEmotion
+      ? ` 感情タグは [${requestedEmotion}] を使ってください。`
+      : ' 合う感情タグ（例：[smile] や [wink]）を選んでください。'
+    return `\n[アプリ注記：ユーザーがあなたの自撮り写真を求めました。アプリが自動的にあなたの写真を撮影してこの返信に添付します。写真を撮って渡すように自然な日本語で返答し、「AIなので写真は送れない」とは絶対に言わないでください。最後に [selfie] と感情タグを付けてください。${emoHint}]`
+  }
   if (language === 'en') {
     const emoHint = requestedEmotion
       ? ` Use emotion tag [${requestedEmotion}].`

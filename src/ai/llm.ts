@@ -265,7 +265,7 @@ export class LlmController {
 
   async transcribe(
     audioPcm16k: Float32Array,
-    language: 'it' | 'en',
+    language: 'it' | 'en' | 'ja',
   ): Promise<{ text: string; aborted: boolean }> {
     const requestId = crypto.randomUUID()
     const worker = this.ensureWorker()

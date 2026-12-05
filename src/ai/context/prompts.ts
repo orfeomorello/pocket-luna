@@ -1,5 +1,6 @@
 import type { StageSceneId, StageWeatherId } from '../../character/types'
 import type { ResolvedTimeOfDay } from '../../components/CharacterCanvas'
+import type { Language } from '../../utils/i18n'
 
 export const PROMPT_VERSIONS = {
   system: '1.1.0',
@@ -42,6 +43,17 @@ const SCENE_DESC_EN: Record<StageSceneId, string> = {
   neutral: 'right here in front of them',
 }
 
+const SCENE_DESC_JA: Record<StageSceneId, string> = {
+  cafe: '居心地のいいカフェの中',
+  room: '窓辺のある自分の部屋',
+  sakura: '満開の桜の木の下',
+  beach: '海辺のビーチボードウォーク',
+  library: 'やわらかなランプが灯る静かな図書館',
+  rooftop: '街の明かりを見渡す屋上テラス',
+  pizzeria: '薪窯のある温かなイタリアンピッツェリア',
+  neutral: '目の前の空間',
+}
+
 const WEATHER_DESC_IT: Record<StageWeatherId, string> = {
   clear: '',
   rain: ', con una pioggia leggera e rilassante',
@@ -52,6 +64,12 @@ const WEATHER_DESC_EN: Record<StageWeatherId, string> = {
   clear: '',
   rain: ', with soft relaxing rain falling',
   snow: ', with gentle snowflakes drifting down',
+}
+
+const WEATHER_DESC_JA: Record<StageWeatherId, string> = {
+  clear: '',
+  rain: '、やさしい雨が降っている',
+  snow: '、静かに雪が舞っている',
 }
 
 const LIGHT_DESC_IT: Record<ResolvedTimeOfDay, string> = {
@@ -66,16 +84,42 @@ const LIGHT_DESC_EN: Record<ResolvedTimeOfDay, string> = {
   night: 'cozy evening light',
 }
 
+const LIGHT_DESC_JA: Record<ResolvedTimeOfDay, string> = {
+  morning: '明るい朝の光',
+  sunset: '温かな夕暮れの光',
+  night: 'やわらかな夜の明かり',
+}
+
+/**
+ * Explicit language directive appended to L0 so the companion always replies
+ * in the user's selected UI language (Italian, English, or Japanese).
+ */
+export function formatLanguageDirective(language: Language): string {
+  if (language === 'ja') {
+    return '会話言語：常に自然で親しみやすい日本語で返答してください。感情タグ（例：[smile]、[shy]）と [selfie] タグは英語のまま角括弧で記述してください。'
+  }
+  if (language === 'en') {
+    return 'Conversation language: always reply in natural, warm English. Keep emotion tags (e.g. [smile], [shy]) and [selfie] in English brackets.'
+  }
+  return ''
+}
+
 /**
  * Gives the LLM embodied awareness of the live visual character & scene in the app,
  * and teaches it to trigger real in-chat selfies via `[selfie]` (stable across turns for KV cache).
  */
 export function formatCompanionPresenceContext(
-  language: 'it' | 'en',
+  language: Language,
   scene: StageSceneId,
   resolvedTime: ResolvedTimeOfDay,
   weather: StageWeatherId = 'clear',
 ): string {
+  if (language === 'ja') {
+    return (
+      `視覚的存在：あなたはチャットの隣に映っている動くキャラクター本人です（${SCENE_DESC_JA[scene]}、${LIGHT_DESC_JA[resolvedTime]}${WEATHER_DESC_JA[weather]}）。` +
+      `チャットで本物の自撮り写真を送ることができます。ユーザーから写真や自撮りを頼まれたとき（または送りたいとき）は、「写真は送れない」と言わず自然に返答し、感情タグと一緒に [selfie] を付けてください（例：[selfie] [smile]）。`
+    )
+  }
   if (language === 'en') {
     return (
       `Visual presence: you are the live animated character visible beside the chat (${SCENE_DESC_EN[scene]}, ${LIGHT_DESC_EN[resolvedTime]}${WEATHER_DESC_EN[weather]}). ` +
@@ -92,8 +136,18 @@ export function formatCompanionPresenceContext(
  * Formats day of week, date, and broad time-of-day (no minutes) so the KV cache
  * prefix stays stable across turns within the same part of the day.
  */
-export function formatLocalTimeContext(language: 'it' | 'en', now = new Date()): string {
+export function formatLocalTimeContext(language: Language, now = new Date()): string {
   const hour = now.getHours()
+  if (language === 'ja') {
+    const dayStr = now.toLocaleDateString('ja-JP', {
+      month: 'long',
+      day: 'numeric',
+      weekday: 'long',
+    })
+    const part =
+      hour < 6 ? '深夜' : hour < 12 ? '朝' : hour < 18 ? '昼' : '夜'
+    return `現在の日時コンテキスト：${dayStr}、${part}。`
+  }
   if (language === 'en') {
     const dayStr = now.toLocaleDateString('en-US', {
       weekday: 'long',

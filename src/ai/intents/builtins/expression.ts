@@ -9,7 +9,7 @@ export interface ExpressionIntentParams {
 const DIRECT_EXPRESSION_PATTERNS: Array<{ emotion: EmotionId; re: RegExp }> = [
   {
     emotion: 'wink',
-    re: /\b(?:fammi\s+(?:un\s+|l['’])?occhiolino|fai\s+l['’]occhiolino|ammicca|wink\s+at\s+me|give\s+me\s+a\s+wink)\b/i,
+    re: /\b(?:fammi\s+(?:un\s+|l['’])?occhiolino|fai\s+l['’]occhiolino|ammicca|wink\s+at\s+me|give\s+me\s+a\s+wink)\b|ウインクして/i,
   },
   {
     emotion: 'smile',
@@ -46,8 +46,8 @@ export const expressionIntent: CompanionIntent<ExpressionIntentParams> = {
   priority: 40,
   meta: {
     icon: '😉',
-    title: { it: 'Espressioni', en: 'Expressions' },
-    example: { it: "Fammi l'occhiolino!", en: 'Give me a wink!' },
+    title: { it: 'Espressioni', en: 'Expressions', ja: '表情リクエスト' },
+    example: { it: "Fammi l'occhiolino!", en: 'Give me a wink!', ja: 'ウインクして！' },
   },
   detect(text) {
     for (const { emotion, re } of DIRECT_EXPRESSION_PATTERNS) {
@@ -58,6 +58,9 @@ export const expressionIntent: CompanionIntent<ExpressionIntentParams> = {
     return null
   },
   buildTurnCue(params, lang) {
+    if (lang === 'ja') {
+      return `\n[アプリ注記：アバターが今 [${params.emotion}] の表情を見せています。お茶目に返答し、[${params.emotion}] を含めてください。]`
+    }
     if (lang === 'en') {
       return `\n[App note: your avatar is showing the [${params.emotion}] expression right now. Reply playfully and include [${params.emotion}].]`
     }

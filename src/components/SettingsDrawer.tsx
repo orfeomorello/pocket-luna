@@ -208,6 +208,7 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                   >
                     <option value="it">Italiano</option>
                     <option value="en">English</option>
+                    <option value="ja">日本語</option>
                   </select>
                 </div>
               </div>

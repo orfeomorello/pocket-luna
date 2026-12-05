@@ -6,18 +6,18 @@ export interface VoiceModeParams {
 }
 
 const VOICE_ON_RE =
-  /\b(?:rispondimi\s+a\s+voce|parlami\s+a\s+voce|attiva\s+la\s+voce|usa\s+la\s+voce|voglio\s+sentire\s+la\s+tua\s+voce|reply\s+with\s+voice|speak\s+to\s+me|turn\s+on\s+voice)\b/i
+  /\b(?:rispondimi\s+a\s+voce|parlami\s+a\s+voce|attiva\s+la\s+voce|usa\s+la\s+voce|voglio\s+sentire\s+la\s+tua\s+voce|reply\s+with\s+voice|speak\s+to\s+me|turn\s+on\s+voice)\b|声で返事|声で話し/i
 
 const VOICE_OFF_RE =
-  /\b(?:scrivimi\s+solo\s+testo|solo\s+testo|disattiva\s+la\s+voce|togli\s+la\s+voce|non\s+parlare\s+a\s+voce|senza\s+voce|text\s+only|turn\s+off\s+voice|mute\s+voice)\b/i
+  /\b(?:scrivimi\s+solo\s+testo|solo\s+testo|disattiva\s+la\s+voce|togli\s+la\s+voce|non\s+parlare\s+a\s+voce|senza\s+voce|text\s+only|turn\s+off\s+voice|mute\s+voice)\b|テキストのみ|声なし/i
 
 export const voiceModeIntent: CompanionIntent<VoiceModeParams> = {
   id: 'voice_mode',
   priority: 82,
   meta: {
     icon: '🎙️',
-    title: { it: 'Voce / solo testo', en: 'Voice / text mode' },
-    example: { it: 'Rispondimi a voce', en: 'Reply with voice' },
+    title: { it: 'Voce / solo testo', en: 'Voice / text mode', ja: '音声・テキスト切替' },
+    example: { it: 'Rispondimi a voce', en: 'Reply with voice', ja: '声で返事して' },
   },
   detect(text) {
     if (VOICE_OFF_RE.test(text)) {

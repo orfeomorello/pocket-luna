@@ -1,4 +1,4 @@
-import type { Language } from './i18n'
+import { detectBrowserLanguage, type Language } from './i18n'
 import type {
   AmbientSoundId,
   StageSceneId,
@@ -122,18 +122,20 @@ const STORAGE_KEY = 'offline-ai-companion:prefs:v1'
 
 export function loadPreferences(): UserPreferences {
   const deviceDefaults = getDefaultModelForDevice()
+  const detectedLanguage = detectBrowserLanguage()
   try {
     if (typeof localStorage === 'undefined') {
-      return { ...DEFAULT_PREFERENCES, ...deviceDefaults }
+      return { ...DEFAULT_PREFERENCES, ...deviceDefaults, language: detectedLanguage }
     }
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) {
-      return { ...DEFAULT_PREFERENCES, ...deviceDefaults }
+      return { ...DEFAULT_PREFERENCES, ...deviceDefaults, language: detectedLanguage }
     }
     const parsed = JSON.parse(raw) as Partial<UserPreferences>
     const merged: UserPreferences = {
       ...DEFAULT_PREFERENCES,
       ...deviceDefaults,
+      language: detectedLanguage,
       ...parsed,
       modelCacheMarkers: {
         ...DEFAULT_PREFERENCES.modelCacheMarkers,

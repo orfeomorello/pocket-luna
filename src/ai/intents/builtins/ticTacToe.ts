@@ -5,18 +5,18 @@ export interface TicTacToeIntentParams {
 }
 
 const TRIS_OPEN_RE =
-  /\b(?:giochiamo\s+a\s+tris|partita\s+a\s+tris|apri\s+(?:il\s+)?tris|facciamo\s+(?:un\s+|una\s+partita\s+a\s+)?tris|sfida\s+a\s+tris|play\s+tic[\s-]?tac[\s-]?toe|start\s+tic[\s-]?tac[\s-]?toe)\b/i
+  /\b(?:giochiamo\s+a\s+tris|partita\s+a\s+tris|apri\s+(?:il\s+)?tris|facciamo\s+(?:un\s+|una\s+partita\s+a\s+)?tris|sfida\s+a\s+tris|play\s+tic[\s-]?tac[\s-]?toe|start\s+tic[\s-]?tac[\s-]?toe)\b|三目並べ(?:しよう|やろう|しよ)/i
 
 const TRIS_CLOSE_RE =
-  /\b(?:chiudi\s+(?:il\s+)?tris|basta\s+(?:con\s+il\s+)?tris|esci\s+dal\s+tris|close\s+tic[\s-]?tac[\s-]?toe|stop\s+tic[\s-]?tac[\s-]?toe)\b/i
+  /\b(?:chiudi\s+(?:il\s+)?tris|basta\s+(?:con\s+il\s+)?tris|esci\s+dal\s+tris|close\s+tic[\s-]?tac[\s-]?toe|stop\s+tic[\s-]?tac[\s-]?toe)\b|三目並べ.{0,4}(?:閉じ|やめ|終わ)/i
 
 export const ticTacToeIntent: CompanionIntent<TicTacToeIntentParams> = {
   id: 'tic_tac_toe',
   priority: 74,
   meta: {
     icon: '❌',
-    title: { it: 'Gioca a Tris', en: 'Play Tic-Tac-Toe' },
-    example: { it: 'Giochiamo a tris!', en: 'Play tic-tac-toe!' },
+    title: { it: 'Gioca a Tris', en: 'Play Tic-Tac-Toe', ja: '三目並べで遊ぶ' },
+    example: { it: 'Giochiamo a tris!', en: 'Play tic-tac-toe!', ja: '三目並べしよう！' },
   },
   detect(text) {
     if (TRIS_CLOSE_RE.test(text)) return { action: 'close' }
@@ -45,17 +45,21 @@ export const ticTacToeIntent: CompanionIntent<TicTacToeIntentParams> = {
     if (params.action === 'close') {
       return {
         text:
-          lang === 'en'
-            ? 'Board put away! Anytime you want a rematch, just ask!'
-            : 'Scacchiera chiusa! Quando vuoi la rivincita basta dirlo!',
+          lang === 'ja'
+            ? '盤面をしまったよ！また勝負したくなったら声をかけてね！'
+            : lang === 'en'
+              ? 'Board put away! Anytime you want a rematch, just ask!'
+              : 'Scacchiera chiusa! Quando vuoi la rivincita basta dirlo!',
         emotion: 'smile',
       }
     }
     return {
       text:
-        lang === 'en'
-          ? 'Challenge accepted! You are ❌ and I am ⭕ — tap a square to start!'
-          : 'Sfida accettata! Tu sei ❌ e io sono ⭕ — tocca una casella per iniziare!',
+        lang === 'ja'
+          ? '受けて立つよ！あなたは ❌、私は ⭕ — マスをタップしてスタート！'
+          : lang === 'en'
+            ? 'Challenge accepted! You are ❌ and I am ⭕ — tap a square to start!'
+            : 'Sfida accettata! Tu sei ❌ e io sono ⭕ — tocca una casella per iniziare!',
       emotion: 'wink',
     }
   },
