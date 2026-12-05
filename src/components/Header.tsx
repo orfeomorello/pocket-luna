@@ -1,3 +1,4 @@
+import { memo } from 'preact/compat'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { t, type Language } from '../utils/i18n'
 
@@ -18,7 +19,7 @@ interface HeaderProps {
   onOpenSettings: () => void
 }
 
-export function Header(props: HeaderProps) {
+export const Header = memo(function Header(props: HeaderProps) {
   const {
     language,
     characterName,
@@ -139,4 +140,4 @@ export function Header(props: HeaderProps) {
       </div>
     </header>
   )
-}
+})

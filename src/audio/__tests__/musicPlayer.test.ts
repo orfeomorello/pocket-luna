@@ -135,4 +135,88 @@ describe('MusicPlayer crossfade & playlist removal', () => {
 
     player.destroy()
   })
+
+  it('reuses a single <audio> element in mobile singleSlot mode and throttles timeupdate to 1 Hz', async () => {
+    const createdAudios: FakeAudio[] = []
+    class FakeAudio {
+      preload = ''
+      crossOrigin: string | null = null
+      paused = true
+      currentTime = 0
+      src = ''
+      duration = 172
+      listeners = new Map<string, Array<() => void>>()
+      play = vi.fn(async () => {
+        this.paused = false
+      })
+      pause = vi.fn(() => {
+        this.paused = true
+      })
+      load = vi.fn()
+      removeAttribute = vi.fn()
+      addEventListener = vi.fn((ev: string, fn: () => void) => {
+        const list = this.listeners.get(ev) ?? []
+        list.push(fn)
+        this.listeners.set(ev, list)
+      })
+      emit(ev: string) {
+        for (const fn of this.listeners.get(ev) ?? []) fn()
+      }
+      constructor() {
+        createdAudios.push(this)
+      }
+    }
+
+    const fakeGain = () => ({
+      gain: {
+        value: 1,
+        cancelScheduledValues: vi.fn(),
+        setValueAtTime: vi.fn(),
+        linearRampToValueAtTime: vi.fn(),
+        setTargetAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    })
+
+    class FakeAudioContext {
+      state = 'running'
+      currentTime = 1
+      destination = {}
+      createGain = vi.fn(() => fakeGain())
+      createMediaElementSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }))
+      resume = vi.fn(async () => undefined)
+      suspend = vi.fn(async () => undefined)
+      close = vi.fn(async () => undefined)
+    }
+
+    vi.stubGlobal('Audio', FakeAudio)
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+
+    const player = new MusicPlayer({ singleSlot: true })
+    player.setPlaylist(['tears-in-the-rain'])
+    await player.play('tears-in-the-rain')
+    expect(createdAudios).toHaveLength(1)
+
+    const audio = createdAudios[0]!
+    const listener = vi.fn()
+    player.subscribe(listener)
+    listener.mockClear()
+
+    // Multiple sub-second timeupdate ticks within second 1 should emit ONLY once
+    audio.currentTime = 1.1
+    audio.emit('timeupdate')
+    audio.currentTime = 1.4
+    audio.emit('timeupdate')
+    audio.currentTime = 1.9
+    audio.emit('timeupdate')
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    // Advancing to second 2 emits once more
+    audio.currentTime = 2.05
+    audio.emit('timeupdate')
+    expect(listener).toHaveBeenCalledTimes(2)
+
+    player.destroy()
+  })
 })

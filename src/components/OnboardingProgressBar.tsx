@@ -1,3 +1,4 @@
+import { memo } from 'preact/compat'
 import type { OnboardingState } from '../onboarding/onboardingMachine'
 import { t, type Language } from '../utils/i18n'
 import { formatBytes } from '../utils/storage'
@@ -14,7 +15,7 @@ interface OnboardingProgressBarProps {
   onContinueDegraded: () => void
 }
 
-export function OnboardingProgressBar({
+export const OnboardingProgressBar = memo(function OnboardingProgressBar({
   state,
   language,
   estimatedSizeLabel = '~1.41 GB',
@@ -166,4 +167,4 @@ export function OnboardingProgressBar({
       )}
     </div>
   )
-}
+})

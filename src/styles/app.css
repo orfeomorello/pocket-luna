@@ -685,6 +685,16 @@ select:focus-visible {
   border-color: var(--accent);
 }
 
+.scene-picker-btn.music-muted {
+  color: var(--text-secondary);
+  opacity: 0.78;
+}
+
+.scene-picker-btn.music-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .scene-picker-btn:active {
   transform: scale(0.92);
 }
@@ -2036,9 +2046,8 @@ select:focus-visible {
   max-width: min(78%, 320px);
   padding: 6px 10px 6px 6px;
   border-radius: 999px;
-  background: var(--bg-surface);
+  background: var(--bg-surface-solid);
   border: 1px solid var(--border-soft);
-  backdrop-filter: blur(12px);
   box-shadow: var(--shadow-soft);
 }
 
@@ -2097,5 +2106,95 @@ select:focus-visible {
   border-radius: 999px;
   background: var(--accent);
   transition: width 0.2s linear;
+}
+
+/* Compact AI Edge Gallery-style context usage & compression bar */
+.context-meter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--bg-app);
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.context-meter-label {
+  white-space: nowrap;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-meter-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+
+.context-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.context-meter-fill.warn {
+  background: var(--warning, #f59e0b);
+}
+
+.context-compress-btn {
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.context-compress-btn:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* Mobile / touch GPU fluidity: remove expensive live backdrop-filter & backdrop blur passes
+   so typing, soft-keyboard resizing, and WebGPU inference never fight the compositor. */
+@media (max-width: 899px), (pointer: coarse) {
+  .chat-sheet,
+  .character-name-btn,
+  .pill-btn,
+  .scene-picker-btn,
+  .emotion-chip,
+  .bond-chip,
+  .focus-timer-pill,
+  .scene-popover,
+  .intents-popover {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .chat-sheet {
+    background: var(--bg-surface-solid);
+  }
+
+  .stage-backdrop,
+  .character-stage.time-morning .stage-backdrop {
+    filter: none;
+  }
+
+  .character-stage.time-sunset .stage-backdrop {
+    filter: brightness(0.92) sepia(0.24) saturate(1.22);
+  }
+
+  .character-stage.time-night .stage-backdrop {
+    filter: brightness(0.56) contrast(1.06) saturate(0.92);
+  }
 }
 

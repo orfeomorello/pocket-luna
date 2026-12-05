@@ -95,5 +95,18 @@ describe('Preferences defaults & migrations', () => {
 
     const loaded = loadPreferences()
     expect(loaded.backgroundMemoryMode).toBe('sleep-immediate')
+    expect(loaded.contextCompressionEnabled).toBe(true)
+  })
+
+  it('persists explicit contextCompressionEnabled toggle for A/B performance testing', () => {
+    mockStorage({
+      'offline-ai-companion:prefs:v1': JSON.stringify({
+        prefsVersion: CURRENT_PREFS_VERSION,
+        contextCompressionEnabled: false,
+      }),
+    })
+
+    const loaded = loadPreferences()
+    expect(loaded.contextCompressionEnabled).toBe(false)
   })
 })

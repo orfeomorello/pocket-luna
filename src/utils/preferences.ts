@@ -78,6 +78,7 @@ export interface UserPreferences {
   contextBudgetTokens: number
   keepRecentMessages: number
   compactThreshold: number
+  contextCompressionEnabled: boolean
   customSummaryPrompt: string
   customExtractionPrompt: string
   meteredDownloadAllowed: boolean
@@ -120,6 +121,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   contextBudgetTokens: 4096,
   keepRecentMessages: 12,
   compactThreshold: 0.75,
+  contextCompressionEnabled: true,
   customSummaryPrompt: '',
   customExtractionPrompt: '',
   meteredDownloadAllowed: false,

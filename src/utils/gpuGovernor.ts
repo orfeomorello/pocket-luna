@@ -24,6 +24,7 @@ export type GpuLoadReason =
   | 'llm_generating'
   | 'bg_ai_task'
   | 'gpu_cooldown'
+  | 'user_typing'
   | 'low_memory_mobile'
 
 export type LlmLoadPhase = 'idle' | 'downloading' | 'loading_cache' | 'loading_onnx' | 'ready'
@@ -40,6 +41,8 @@ export interface GpuGovernorInput {
   willUseWebGpu: boolean
   inCooldown: boolean
   constrainedDevice: boolean
+  /** True while the user is actively typing in the chat input bar. */
+  isTyping?: boolean
 }
 
 export interface GpuGovernorDecision {
@@ -139,27 +142,33 @@ export function evaluateGpuGovernor(input: GpuGovernorInput): GpuGovernorDecisio
     }
   }
 
-  // Rule 5: Active reply generation — keep Luna gently alive (breathing & blinking at 18 FPS)
-  // while softening heavy CSS effects so she never looks frozen.
+  // Rule 5: Active reply generation.
+  // On mobile/constrained devices running WebGPU, suspend WebGL2 completely (0 FPS) so the
+  // unified mobile GPU never context-switches between WebGL2 draws and ONNX compute dispatches.
+  // On desktop or WASM, keep Luna gently alive (18 FPS) while softening CSS effects.
   if (input.isGenerating) {
+    const suspendForMobileWebGpu =
+      input.constrainedDevice && (input.activeDevice === 'webgpu' || input.willUseWebGpu)
     return {
-      mode: 'eco',
+      mode: suspendForMobileWebGpu ? 'suspended' : 'eco',
       reason: 'llm_generating',
       deferWebGlMount: false,
-      targetFps: 18,
+      targetFps: suspendForMobileWebGpu ? 0 : 18,
       softenVisualEffects: true,
       particlesEnabled: false,
       autonomousIdleEnabled: false,
     }
   }
 
-  // Rule 6: Background AI tasks (memory extraction, rolling summary) — gentle eco mode.
+  // Rule 6: Background AI tasks (memory extraction, context compression).
   if (input.isBgAiBusy) {
+    const suspendForMobileWebGpu =
+      input.constrainedDevice && (input.activeDevice === 'webgpu' || input.willUseWebGpu)
     return {
-      mode: 'eco',
+      mode: suspendForMobileWebGpu ? 'suspended' : 'eco',
       reason: 'bg_ai_task',
       deferWebGlMount: false,
-      targetFps: 18,
+      targetFps: suspendForMobileWebGpu ? 0 : 18,
       softenVisualEffects: true,
       particlesEnabled: false,
       autonomousIdleEnabled: false,
@@ -173,6 +182,20 @@ export function evaluateGpuGovernor(input: GpuGovernorInput): GpuGovernorDecisio
       reason: 'gpu_cooldown',
       deferWebGlMount: false,
       targetFps: 24,
+      softenVisualEffects: true,
+      particlesEnabled: false,
+      autonomousIdleEnabled: false,
+    }
+  }
+
+  // Rule 7b: Active typing on mobile — throttle WebGL2 to 15 FPS and drop particles/blurs
+  // so soft keyboard input and text composition stay responsive with zero frame drops.
+  if (input.isTyping && input.constrainedDevice) {
+    return {
+      mode: 'eco',
+      reason: 'user_typing',
+      deferWebGlMount: false,
+      targetFps: 15,
       softenVisualEffects: true,
       particlesEnabled: false,
       autonomousIdleEnabled: false,

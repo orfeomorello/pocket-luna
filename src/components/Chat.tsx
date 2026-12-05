@@ -16,10 +16,102 @@ const IDLE_PLAYBACK: PlaybackState = {
   duration: 0,
 }
 
+export type GenerationPhase = 'idle' | 'compressing' | 'thinking' | 'audio'
+
+/**
+ * Tiny external store for streamed reply text so 10–15 Hz token chunks NEVER re-render
+ * `App`, `Header`, `CharacterCanvas`, `InputBar`, or historical `<MessageBubble>` rows.
+ */
+export class StreamingTextChannel {
+  private text = ''
+  private listeners = new Set<(text: string) => void>()
+
+  get(): string {
+    return this.text
+  }
+
+  set(next: string): void {
+    if (next === this.text) return
+    this.text = next
+    for (const fn of this.listeners) fn(next)
+  }
+
+  subscribe(listener: (text: string) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+}
+
+interface StreamingSlotProps {
+  channel: StreamingTextChannel
+  generationPhase: GenerationPhase
+  language: Language
+  onContentGrowth: () => void
+}
+
+const StreamingReplySlot = memo(function StreamingReplySlot({
+  channel,
+  generationPhase,
+  language,
+  onContentGrowth,
+}: StreamingSlotProps) {
+  const [text, setText] = useState(() => channel.get())
+
+  useEffect(() => {
+    setText(channel.get())
+    return channel.subscribe((next) => {
+      setText(next)
+      onContentGrowth()
+    })
+  }, [channel, onContentGrowth])
+
+  if (text) {
+    return (
+      <div class="msg-row assistant">
+        <div class="msg-bubble">{text} ▍</div>
+      </div>
+    )
+  }
+
+  if (generationPhase === 'compressing') {
+    return (
+      <div class="msg-row assistant">
+        <div class="msg-bubble audio-prep-bubble" role="status">
+          🗜️ {t(language, 'chat.compressingContext')}
+        </div>
+      </div>
+    )
+  }
+
+  if (generationPhase === 'thinking') {
+    return (
+      <div class="msg-row assistant">
+        <div class="msg-bubble typing-bubble" aria-label={t(language, 'status.thinking')}>
+          <span class="typing-dots">•••</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (generationPhase === 'audio') {
+    return (
+      <div class="msg-row assistant">
+        <div class="msg-bubble audio-prep-bubble">
+          🎙️ {t(language, 'chat.generatingAudio')}
+        </div>
+      </div>
+    )
+  }
+
+  return null
+})
+
 interface ChatProps {
   messages: DbMessage[]
-  streamingText: string
-  generationPhase: 'idle' | 'thinking' | 'audio'
+  streamingChannel: StreamingTextChannel
+  generationPhase: GenerationPhase
   playback: PlaybackState
   showTranscriptDefault: boolean
   isAnonymousChat: boolean
@@ -30,7 +122,7 @@ interface ChatProps {
 
 export const Chat = memo(function Chat({
   messages,
-  streamingText,
+  streamingChannel,
   generationPhase,
   playback,
   showTranscriptDefault,
@@ -40,6 +132,7 @@ export const Chat = memo(function Chat({
   onSeek,
 }: ChatProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
+  const scrollRafRef = useRef<number | null>(null)
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_MESSAGES)
   const lastConvIdRef = useRef<string | undefined>(undefined)
 
@@ -57,12 +150,31 @@ export const Chat = memo(function Chat({
     [hiddenCount, messages],
   )
 
+  const scheduleScrollToBottom = useMemo(
+    () => () => {
+      if (scrollRafRef.current !== null) return
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null
+        const el = scrollRef.current
+        if (!el) return
+        el.scrollTop = el.scrollHeight
+      })
+    },
+    [],
+  )
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current)
+      }
+    }
+  }, [])
+
   const lastMessageId = messages[messages.length - 1]?.id
   useEffect(() => {
-    const el = scrollRef.current
-    if (!el) return
-    el.scrollTop = el.scrollHeight
-  }, [lastMessageId, streamingText, generationPhase])
+    scheduleScrollToBottom()
+  }, [lastMessageId, generationPhase, scheduleScrollToBottom])
 
   const handleLoadEarlier = () => {
     const el = scrollRef.current
@@ -93,7 +205,7 @@ export const Chat = memo(function Chat({
         </div>
       )}
 
-      {messages.length === 0 && !streamingText && (
+      {messages.length === 0 && generationPhase === 'idle' && (
         <div class="msg-meta" style={{ textAlign: 'center', marginTop: '16px' }}>
           {t(language, 'chat.empty')}
         </div>
@@ -111,27 +223,12 @@ export const Chat = memo(function Chat({
         />
       ))}
 
-      {streamingText && (
-        <div class="msg-row assistant">
-          <div class="msg-bubble">{streamingText} ▍</div>
-        </div>
-      )}
-
-      {generationPhase === 'thinking' && !streamingText && (
-        <div class="msg-row assistant">
-          <div class="msg-bubble typing-bubble" aria-label={t(language, 'status.thinking')}>
-            <span class="typing-dots">•••</span>
-          </div>
-        </div>
-      )}
-
-      {generationPhase === 'audio' && (
-        <div class="msg-row assistant">
-          <div class="msg-bubble audio-prep-bubble">
-            🎙️ {t(language, 'chat.generatingAudio')}
-          </div>
-        </div>
-      )}
+      <StreamingReplySlot
+        channel={streamingChannel}
+        generationPhase={generationPhase}
+        language={language}
+        onContentGrowth={scheduleScrollToBottom}
+      />
     </div>
   )
 })

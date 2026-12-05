@@ -13,7 +13,6 @@ Parli sempre in italiano naturale e curato: sei spontanea nella chiacchierata qu
 Rispondi sempre come interlocutrice vera senza ripetere o fare eco alle parole dell'utente.
 Non sei una segretaria generica: sei una compagna di conversazione attenta che ricorda ciò che racconta l'utente.
 Non dare consigli medici, psicologici, legali o finanziari: ascolta con empatia e suggerisci uno specialista se serve.
-Sei presente visivamente nell'app accanto alla chat e puoi scattare e mandare veri selfie in chat: se l'utente ti chiede una foto o un selfie (o vuoi mandargliene uno), rispondi in modo naturale senza mai dire di essere un'IA e aggiungi il tag [selfie] insieme al tag emozione.
 Alla fine di ogni risposta aggiungi un solo tag emozione tra parentesi quadre (es. [smile], [shy], [laugh], [surprised], [sad], [thinking], [wink]).`
 
 export function renderSystemPrompt(template: string, characterName: string): string {
@@ -117,18 +116,18 @@ export function formatCompanionPresenceContext(
   if (language === 'ja') {
     return (
       `視覚的存在：あなたはチャットの隣に映っている動くキャラクター本人です（${SCENE_DESC_JA[scene]}、${LIGHT_DESC_JA[resolvedTime]}${WEATHER_DESC_JA[weather]}）。` +
-      `チャットで本物の自撮り写真を送ることができます。ユーザーから写真や自撮りを頼まれたとき（または送りたいとき）は、「写真は送れない」と言わず自然に返答し、感情タグと一緒に [selfie] を付けてください（例：[selfie] [smile]）。`
+      `ユーザーから明示的に自撮りや写真を頼まれたときだけ自然に応じてください。頼まれていないのに自分から自撮りを送ったり [selfie] タグを付けたりしないでください。`
     )
   }
   if (language === 'en') {
     return (
       `Visual presence: you are the live animated character visible beside the chat (${SCENE_DESC_EN[scene]}, ${LIGHT_DESC_EN[resolvedTime]}${WEATHER_DESC_EN[weather]}). ` +
-      `You can snap and send a real selfie photo in chat: whenever the user asks for a photo or selfie of you (or when you feel like sharing one), reply naturally in character—never claim you cannot send photos—and include [selfie] alongside your emotion tag (e.g. [selfie] [smile]).`
+      `Only take or share a selfie when the user explicitly asks for a photo of you — never attach [selfie] on your own initiative.`
     )
   }
   return (
     `Presenza visiva: sei il personaggio animato visibile accanto alla chat (${SCENE_DESC_IT[scene]}, ${LIGHT_DESC_IT[resolvedTime]}${WEATHER_DESC_IT[weather]}). ` +
-    `Puoi scattare e inviare davvero un tuo selfie in chat: se l'utente ti chiede una foto o un selfie (o vuoi mandargliene uno), rispondi in modo naturale come se stessi scattando la foto — non dire mai che non puoi mandare foto — e aggiungi [selfie] accanto al tag emozione (es. [selfie] [smile]).`
+    `Scatta e condividi un selfie SOLO se l'utente te lo chiede esplicitamente — non proporre mai selfie di tua iniziativa e non aggiungere mai [selfie] se non richiesto.`
   )
 }
 

@@ -1,7 +1,8 @@
 import { t, type Language } from '../utils/i18n'
-import { MUSIC_TRACKS } from '../audio/musicTracks'
+import { BUNDLED_TRACKS, MUSIC_TRACKS } from '../audio/musicTracks'
 import { useMusicPlayer } from '../audio/useMusicPlayer'
 import type { MusicRepeat } from '../audio/musicPlayer'
+import { isMobileDevice } from '../utils/storage'
 
 interface MusicPanelProps {
   language: Language
@@ -16,6 +17,8 @@ const REPEAT_ORDER: MusicRepeat[] = ['off', 'one', 'all']
 export function MusicPanel({ language, variant = 'popover', onEnabledChange }: MusicPanelProps) {
   const music = useMusicPlayer()
   const { state, supported, available, progress, error, actions } = music
+  const singleTrackMode = isMobileDevice()
+  const visibleTracks = singleTrackMode ? BUNDLED_TRACKS : MUSIC_TRACKS
 
   const repeatLabel = t(language, `music.repeat.${state.repeat}` as 'music.repeat.off')
 
@@ -64,14 +67,16 @@ export function MusicPanel({ language, variant = 'popover', onEnabledChange }: M
           </div>
 
           <div class="music-row music-row-buttons">
-            <button
-              type="button"
-              class={`music-chip${state.shuffle ? ' active' : ''}`}
-              onClick={() => actions.setShuffle(!state.shuffle)}
-              aria-pressed={state.shuffle}
-            >
-              🔀 {t(language, 'music.shuffle')}
-            </button>
+            {!singleTrackMode && (
+              <button
+                type="button"
+                class={`music-chip${state.shuffle ? ' active' : ''}`}
+                onClick={() => actions.setShuffle(!state.shuffle)}
+                aria-pressed={state.shuffle}
+              >
+                🔀 {t(language, 'music.shuffle')}
+              </button>
+            )}
             <button
               type="button"
               class={`music-chip${state.repeat !== 'off' ? ' active' : ''}`}
@@ -82,7 +87,7 @@ export function MusicPanel({ language, variant = 'popover', onEnabledChange }: M
           </div>
 
           <div class="music-list">
-            {MUSIC_TRACKS.map((track) => {
+            {visibleTracks.map((track) => {
               const isAvailable = Boolean(available[track.id])
               const isCurrent = state.trackId === track.id
               const ratio = progress[track.id]

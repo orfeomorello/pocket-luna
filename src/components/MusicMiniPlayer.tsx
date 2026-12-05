@@ -1,3 +1,4 @@
+import { memo } from 'preact/compat'
 import { t, type Language } from '../utils/i18n'
 import { findTrack } from '../audio/musicTracks'
 import { useMusicPlayer } from '../audio/useMusicPlayer'
@@ -17,12 +18,13 @@ function formatTime(seconds: number): string {
 }
 
 /** Compact floating player shown over the stage while the music pack is playing. */
-export function MusicMiniPlayer({ language, hidden = false }: MusicMiniPlayerProps) {
+export const MusicMiniPlayer = memo(function MusicMiniPlayer({ language, hidden = false }: MusicMiniPlayerProps) {
   const { state, actions } = useMusicPlayer()
   const track = findTrack(state.trackId)
   if (!track || hidden) return null
 
   const ratio = state.durationSec > 0 ? Math.min(1, state.positionSec / state.durationSec) : 0
+  const hasMultipleTracks = state.playlist.length > 1
 
   return (
     <div
@@ -51,15 +53,17 @@ export function MusicMiniPlayer({ language, hidden = false }: MusicMiniPlayerPro
         </span>
       </div>
 
-      <button
-        type="button"
-        class="music-mini-btn"
-        onClick={() => void actions.next()}
-        aria-label={t(language, 'music.next')}
-        title={t(language, 'music.next')}
-      >
-        ⏭
-      </button>
+      {hasMultipleTracks && (
+        <button
+          type="button"
+          class="music-mini-btn"
+          onClick={() => void actions.next()}
+          aria-label={t(language, 'music.next')}
+          title={t(language, 'music.next')}
+        >
+          ⏭
+        </button>
+      )}
     </div>
   )
-}
+})

@@ -117,6 +117,29 @@ describe('evaluateGpuGovernor', () => {
     expect(mobileIdle.softenVisualEffects).toBe(false)
   })
 
+  it('suspends WebGL2 on mobile WebGPU generation and drops to 15 FPS eco while typing on mobile', () => {
+    const mobileGen = evaluateGpuGovernor({
+      ...BASE_IDLE,
+      constrainedDevice: true,
+      isGenerating: true,
+      activeDevice: 'webgpu',
+    })
+    expect(mobileGen.mode).toBe('suspended')
+    expect(mobileGen.targetFps).toBe(0)
+    expect(mobileGen.softenVisualEffects).toBe(true)
+
+    const mobileTyping = evaluateGpuGovernor({
+      ...BASE_IDLE,
+      constrainedDevice: true,
+      isTyping: true,
+    })
+    expect(mobileTyping.mode).toBe('eco')
+    expect(mobileTyping.reason).toBe('user_typing')
+    expect(mobileTyping.targetFps).toBe(15)
+    expect(mobileTyping.particlesEnabled).toBe(false)
+    expect(mobileTyping.softenVisualEffects).toBe(true)
+  })
+
   it('yieldFramesForGpu never hangs when requestAnimationFrame is paused (unfocused/occluded browser)', async () => {
     const origRaf = globalThis.requestAnimationFrame
     const origCancel = globalThis.cancelAnimationFrame

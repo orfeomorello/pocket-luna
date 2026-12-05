@@ -18,9 +18,15 @@ import {
   formatLocalTimeContext,
   renderSystemPrompt,
 } from './ai/context/prompts'
-import { RollingSummaryManager, shouldSummarize } from './ai/context/rollingSummary'
+import { RollingSummaryManager, selectMessagesToCompress } from './ai/context/rollingSummary'
 import { TokenCounter } from './ai/context/tokenCounter'
-import { MEMORY_REFRESH_EVERY, type FactCategory, type MemoryFact, type Message } from './ai/context/types'
+import {
+  MEMORY_REFRESH_EVERY,
+  type ContextBudget,
+  type FactCategory,
+  type MemoryFact,
+  type Message,
+} from './ai/context/types'
 import { LlmController, type LlmGenStats } from './ai/llm'
 import {
   cleanAsrTranscript,
@@ -69,7 +75,7 @@ import { LivLivCharacterAdapter } from './character/livlivPlayer'
 import { composeCompanionSelfie } from './character/selfieComposer'
 import type { CharacterAdapter } from './character/types'
 import { CharacterCanvas, resolveTimeOfDay } from './components/CharacterCanvas'
-import { Chat } from './components/Chat'
+import { Chat, StreamingTextChannel, type GenerationPhase } from './components/Chat'
 import { Header, type CompanionStatus } from './components/Header'
 import { InputBar, MAX_IMAGES_PER_MESSAGE, type ExternalDraftValue } from './components/InputBar'
 import { OnboardingProgressBar } from './components/OnboardingProgressBar'
@@ -115,6 +121,7 @@ import {
   detectDeviceCapabilities,
   getNetworkStatus,
   getStorageEstimate,
+  isMobileDevice,
   isStoragePersisted,
   requestPersistentStorage,
   type DeviceCapabilities,
@@ -133,6 +140,8 @@ function triggerDownload(filename: string, content: string, mime = 'application/
 
 export function App() {
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences())
+  const prefsRef = useRef<UserPreferences>(prefs)
+  prefsRef.current = prefs
   const [characters, setCharacters] = useState<DbCharacter[]>([])
   const [activeCharacter, setActiveCharacter] = useState<DbCharacter | null>(null)
   const [conversationId, setConversationId] = useState<string>('')
@@ -141,8 +150,8 @@ export function App() {
   const messagesRef = useRef<DbMessage[]>(messages)
   messagesRef.current = messages
   const [facts, setFacts] = useState<MemoryFact[]>([])
-  const [streamingText, setStreamingText] = useState('')
-  const [generationPhase, setGenerationPhase] = useState<'idle' | 'thinking' | 'audio'>('idle')
+  const [generationPhase, setGenerationPhase] = useState<GenerationPhase>('idle')
+  const [contextBudget, setContextBudget] = useState<ContextBudget | null>(null)
   const [isUserTyping, setIsUserTyping] = useState(false)
   const isUserTypingRef = useRef(false)
   const lastTypingAtRef = useRef(0)
@@ -217,7 +226,9 @@ export function App() {
   const isModelSleepingRef = useRef(false)
   isModelSleepingRef.current = isModelSleeping
   const wakePromiseRef = useRef<Promise<boolean> | null>(null)
+  const streamingChannelRef = useRef<StreamingTextChannel | null>(null)
 
+  if (!streamingChannelRef.current) streamingChannelRef.current = new StreamingTextChannel()
   if (!llmRef.current) llmRef.current = new LlmController()
   if (!ttsRef.current) ttsRef.current = new TtsManager()
   if (!playbackRef.current) playbackRef.current = new AudioPlaybackManager()
@@ -260,16 +271,9 @@ export function App() {
   }, [capabilities?.hasWebGPU, prefs.preferredDevice])
 
   const constrainedDevice = useMemo(() => {
-    if (!capabilities) return false
-    const realMobileUa =
-      typeof navigator !== 'undefined' &&
-      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
-    return (
-      realMobileUa &&
-      capabilities.deviceMemoryGb !== null &&
-      capabilities.deviceMemoryGb <= 2
-    )
-  }, [capabilities])
+    if (capabilities?.isMobile) return true
+    return isMobileDevice()
+  }, [capabilities?.isMobile])
 
   const gpuDecision = useMemo(
     () =>
@@ -284,6 +288,7 @@ export function App() {
         willUseWebGpu,
         inCooldown: inGpuCooldown,
         constrainedDevice,
+        isTyping: isUserTyping,
       }),
     [
       activeDevice,
@@ -292,6 +297,7 @@ export function App() {
       initialBootPending,
       isBgAiBusy,
       isGenerating,
+      isUserTyping,
       onboardingState.phaseLabel,
       tabHidden,
       webglContextLost,
@@ -315,7 +321,9 @@ export function App() {
       activeBgTasksRef.current += 1
       setIsBgAiBusy(true)
       try {
-        if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
+        if (constrainedDevice && (activeDevice === 'webgpu' || willUseWebGpu)) {
+          characterAdapter.setPerformanceMode?.('suspended', { targetFps: 0, autonomousIdle: false })
+        } else if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
           characterAdapter.setPerformanceMode?.('eco', { targetFps: 18, autonomousIdle: false })
         }
         await task()
@@ -1106,19 +1114,20 @@ export function App() {
     player.setRepeat(prefs.musicRepeat)
   }, [prefs.musicVolume, prefs.musicShuffle, prefs.musicRepeat])
 
-  // Player -> preferences: persist volume / shuffle / repeat / playing state from a single source of truth.
+  // Player -> preferences: persist volume / shuffle / repeat / playing state without triggering
+  // React state updater calls on 1 Hz `timeupdate` position ticks.
   useEffect(() => {
     const player = getMusicPlayer()
     return player.subscribe((state) => {
-      setPrefs((prev) => {
-        const patch: Partial<UserPreferences> = {}
-        if (Math.abs(prev.musicVolume - state.volume) > 0.001) patch.musicVolume = state.volume
-        if (prev.musicShuffle !== state.shuffle) patch.musicShuffle = state.shuffle
-        if (prev.musicRepeat !== state.repeat) patch.musicRepeat = state.repeat
-        if (prev.musicEnabled !== state.playing) patch.musicEnabled = state.playing
-        if (Object.keys(patch).length === 0) return prev
-        return updatePreferences(patch)
-      })
+      const cur = prefsRef.current
+      const patch: Partial<UserPreferences> = {}
+      if (Math.abs(cur.musicVolume - state.volume) > 0.001) patch.musicVolume = state.volume
+      if (cur.musicShuffle !== state.shuffle) patch.musicShuffle = state.shuffle
+      if (cur.musicRepeat !== state.repeat) patch.musicRepeat = state.repeat
+      if (cur.musicEnabled !== state.playing) patch.musicEnabled = state.playing
+      if (Object.keys(patch).length === 0) return
+      const next = updatePreferences(patch)
+      setPrefs(next)
     })
   }, [])
 
@@ -1337,6 +1346,7 @@ export function App() {
         gpuAlreadyYielded?: boolean
       },
     ) => {
+      const currentPrefs = prefsRef.current
       const trimmed = text.trim()
       const images = opts?.images && opts.images.length > 0 ? opts.images : undefined
       const audioPcm16k = opts?.audioPcm16k
@@ -1346,14 +1356,14 @@ export function App() {
         trimmed ||
         (images
           ? images.length > 1
-            ? prefs.language === 'ja'
+            ? currentPrefs.language === 'ja'
               ? 'これらの画像を説明して。'
-              : prefs.language === 'en'
+              : currentPrefs.language === 'en'
                 ? 'Describe these images.'
                 : 'Descrivi queste immagini.'
-            : prefs.language === 'ja'
+            : currentPrefs.language === 'ja'
               ? 'この画像を説明して。'
-              : prefs.language === 'en'
+              : currentPrefs.language === 'en'
                 ? 'Describe this image.'
                 : 'Descrivi questa immagine.'
           : '')
@@ -1376,10 +1386,10 @@ export function App() {
         await db.conversations.update(conversationId, { updatedAt: Date.now() })
       }
 
-      let effectiveScene = prefs.stageScene
-      let effectiveTimeOfDay = prefs.stageTimeOfDay
-      let effectiveWeather = prefs.stageWeather
-      let effectiveVoiceReplyMode = prefs.voiceReplyMode
+      let effectiveScene = currentPrefs.stageScene
+      let effectiveTimeOfDay = currentPrefs.stageTimeOfDay
+      let effectiveWeather = currentPrefs.stageWeather
+      let effectiveVoiceReplyMode = currentPrefs.voiceReplyMode
 
       const intentActions: IntentExecutionActions = {
         setScene: (scene) => {
@@ -1435,11 +1445,11 @@ export function App() {
       }
 
       const matchedIntents = intentRegistryRef.current!.detect(effectiveText, {
-        language: prefs.language,
+        language: currentPrefs.language,
         hasUserImages: Boolean(images && images.length > 0),
-        currentScene: prefs.stageScene,
-        currentTimeOfDay: prefs.stageTimeOfDay,
-        voiceReplyMode: prefs.voiceReplyMode,
+        currentScene: currentPrefs.stageScene,
+        currentTimeOfDay: currentPrefs.stageTimeOfDay,
+        voiceReplyMode: currentPrefs.voiceReplyMode,
         isAnonymousChat,
       })
 
@@ -1451,7 +1461,7 @@ export function App() {
       const intentRequestedEmotion = intentRegistryRef.current!.resolveRequestedEmotion(matchedIntents)
       const combinedIntentCue = intentRegistryRef.current!.buildCombinedTurnCue(
         matchedIntents,
-        prefs.language,
+        currentPrefs.language,
       )
 
       const shouldReplyAsVoice =
@@ -1460,7 +1470,7 @@ export function App() {
 
       // Instant, 100% accurate deterministic reply for pure utility intents (e.g. exact clock/date)
       const directReply = !images
-        ? intentRegistryRef.current!.resolveDirectReply(matchedIntents, prefs.language, effectiveText)
+        ? intentRegistryRef.current!.resolveDirectReply(matchedIntents, currentPrefs.language, effectiveText)
         : null
       if (directReply) {
         setEmotion(directReply.emotion)
@@ -1474,7 +1484,7 @@ export function App() {
           emotion: directReply.emotion,
         })
         if (shouldReplyAsVoice) {
-          await prepareVoiceReplyBubble(saved, directReply.text, prefs.autoPlayVoiceReplies)
+          await prepareVoiceReplyBubble(saved, directReply.text, currentPrefs.autoPlayVoiceReplies)
         }
         setStatus('ready')
         if (matchedIntents.length > 0) {
@@ -1502,7 +1512,7 @@ export function App() {
             scene: effectiveScene,
             timeOfDay: resolveTimeOfDay(effectiveTimeOfDay),
           })
-          const caption = buildSelfieFallbackCaption(prefs.language, selfieEmotion)
+          const caption = buildSelfieFallbackCaption(currentPrefs.language, selfieEmotion)
           if (selfie) {
             setSelfieFlashSeq((n) => n + 1)
           }
@@ -1511,7 +1521,7 @@ export function App() {
           const saved = await appendMessage(conversationId, {
             role: 'assistant',
             content: shouldReplyAsVoice ? '' : caption,
-            rawContent: `${caption} [selfie] [${selfieEmotion}]`,
+            rawContent: `${caption} [${selfieEmotion}]`,
             transcript: shouldReplyAsVoice ? caption : undefined,
             isVoiceMessage: shouldReplyAsVoice,
             imageDataUrl: selfie?.dataUrl,
@@ -1519,15 +1529,15 @@ export function App() {
             emotion: selfieEmotion,
           })
           if (shouldReplyAsVoice) {
-            await prepareVoiceReplyBubble(saved, caption, prefs.autoPlayVoiceReplies)
+            await prepareVoiceReplyBubble(saved, caption, currentPrefs.autoPlayVoiceReplies)
           }
           return
         }
 
         const fallbackText =
-          prefs.language === 'ja'
+          currentPrefs.language === 'ja'
             ? '今は簡易モードです（ローカルAIはまだダウンロードされていません）が、ここにいるよ！'
-            : prefs.language === 'en'
+            : currentPrefs.language === 'en'
               ? "I'm in reduced mode right now (local brain not downloaded yet), but I'm still here with you!"
               : 'Sono in modalità ridotta al momento (il cervello locale non è ancora scaricato), ma sono comunque qui con te!'
         const saved = await appendMessage(conversationId, {
@@ -1539,7 +1549,7 @@ export function App() {
         })
         setEmotion('smile')
         if (shouldReplyAsVoice) {
-          await prepareVoiceReplyBubble(saved, fallbackText, prefs.autoPlayVoiceReplies)
+          await prepareVoiceReplyBubble(saved, fallbackText, currentPrefs.autoPlayVoiceReplies)
         }
         return
       }
@@ -1551,12 +1561,19 @@ export function App() {
       setStatus('thinking')
       setGenerationPhase('thinking')
       setIsGenerating(true)
-      setStreamingText('')
+      streamingChannelRef.current!.set('')
       activeRequestIdRef.current = 'active'
 
-      // Keep WebGL2 gently alive in eco mode (18 FPS) with thinking expression during inference
+      // On mobile WebGPU, suspend WebGL2 (0 FPS) in a calm thinking pose so WebGL2 never contends with ONNX compute;
+      // on desktop/WASM keep gentle 18 FPS eco animation alive.
       setEmotion('thinking')
-      if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
+      if (constrainedDevice && (activeDevice === 'webgpu' || willUseWebGpu)) {
+        characterAdapter.setPerformanceMode?.('suspended', {
+          targetFps: 0,
+          autonomousIdle: false,
+          holdExpression: 'thinking',
+        })
+      } else if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
         characterAdapter.setPerformanceMode?.('eco', { targetFps: 18, autonomousIdle: false })
         characterAdapter.playExpression('thinking')
       }
@@ -1586,9 +1603,10 @@ export function App() {
               },
             ]
 
-        const voicePlaceholder = t(prefs.language, 'chat.voiceMessage')
-        const transcribingPlaceholder = t(prefs.language, 'chat.transcribing')
-        const contextMsgs: Message[] = allConvMsgs
+        const useCompression = currentPrefs.contextCompressionEnabled && !isAnonymousChat
+        const voicePlaceholder = t(currentPrefs.language, 'chat.voiceMessage')
+        const transcribingPlaceholder = t(currentPrefs.language, 'chat.transcribing')
+        const mappedMsgs: Message[] = allConvMsgs
           .filter((m) => m.role !== 'system' && !m.isOnboarding)
           .map((m) => ({
             id: m.id,
@@ -1606,6 +1624,13 @@ export function App() {
             archived: m.archived,
           }))
 
+        // When compression is enabled, skip already-archived messages (already folded into L2) so L3 actually shrinks
+        const activeHistoryMsgs: Message[] = useCompression
+          ? mappedMsgs.filter((m) => !m.archived || m.id === userMessageId)
+          : mappedMsgs
+        let contextMsgs: Message[] =
+          activeHistoryMsgs.length > 0 ? activeHistoryMsgs : mappedMsgs.slice(-1)
+
         // For native audio-in turns, strip the UI placeholder ("Messaggio vocale") so Gemma 4 hears the raw audio cleanly.
         if (contextMsgs.length > 0) {
           const last = contextMsgs[contextMsgs.length - 1]!
@@ -1618,63 +1643,104 @@ export function App() {
           }
         }
 
-        // For detected companion intents, inject concise hidden cues ONLY into the LLM turn copy
-        // (keeping contextMsgs clean for Memory Bank / Rolling Summary).
-        const llmContextMsgs: Message[] =
-          combinedIntentCue && contextMsgs.length > 0
-            ? contextMsgs.map((m, idx) =>
-                idx === contextMsgs.length - 1 && m.role === 'user'
-                  ? {
-                      ...m,
-                      content: `${m.content}${combinedIntentCue}`,
-                    }
+        const withIntentCue = (msgs: Message[]): Message[] =>
+          combinedIntentCue && msgs.length > 0
+            ? msgs.map((m, idx) =>
+                idx === msgs.length - 1 && m.role === 'user'
+                  ? { ...m, content: `${m.content}${combinedIntentCue}` }
                   : m,
               )
-            : contextMsgs
+            : msgs
 
         const baseL0 = renderSystemPrompt(activeCharacter.systemPrompt, activeCharacter.name)
         const resolvedTime = resolveTimeOfDay(effectiveTimeOfDay)
-        const langDirective = formatLanguageDirective(prefs.language)
-        const l0 = `${baseL0}${langDirective ? `\n${langDirective}` : ''}\n${formatLocalTimeContext(prefs.language)}\n${formatCompanionPresenceContext(
-          prefs.language,
+        const langDirective = formatLanguageDirective(currentPrefs.language)
+        const l0 = `${baseL0}${langDirective ? `\n${langDirective}` : ''}\n${formatLocalTimeContext(currentPrefs.language)}\n${formatCompanionPresenceContext(
+          currentPrefs.language,
           effectiveScene,
           resolvedTime,
           effectiveWeather,
-        )}\n${formatBondContext(prefs.language, prefs.bondPoints)}`
-        const useMemory = prefs.memoryEnabled && !isAnonymousChat
+        )}\n${formatBondContext(currentPrefs.language, currentPrefs.bondPoints)}`
+        const useMemory = currentPrefs.memoryEnabled && !isAnonymousChat
         const currentFacts = useMemory ? await memoryBankRef.current!.getActive() : []
         const l1 = useMemory
           ? formatMemoryBank(currentFacts, tokenCounterRef.current!, 250)
           : ''
-        const latestSummary = isAnonymousChat
-          ? null
-          : await summaryMgrRef.current!.getLatestSummary(conversationId)
-        const l2 = latestSummary?.content ?? ''
+        const latestSummary = useCompression
+          ? await summaryMgrRef.current!.getLatestSummary(conversationId)
+          : null
+        let l2 = latestSummary?.content ?? ''
 
-        const assembled = await assemblerRef.current!.build({
+        let assembled = await assemblerRef.current!.build({
           l0,
           l1,
           l2,
-          messages: llmContextMsgs,
+          messages: withIntentCue(contextMsgs),
         })
+
+        // Google AI Edge Gallery-style threshold compression: ONLY when approaching the token limit (~75%)
+        // and compression is enabled — runs cleanly before generation with visible status (never while typing!).
+        if (useCompression && assembled.budget.shouldCompact) {
+          const priorHistory = contextMsgs.slice(0, -1)
+          const toCompress = selectMessagesToCompress(priorHistory, 4)
+          if (toCompress.length >= 2) {
+            setGenerationPhase('compressing')
+            const bridge = new WorkerLlmBridge(llmRef.current!)
+            const archivedIds = new Set<string>()
+            const summary = await summaryMgrRef.current!
+              .refreshIfNeeded({
+                conversationId,
+                overflowMessages: toCompress,
+                llmBridge: bridge,
+                customSummaryPrompt: currentPrefs.customSummaryPrompt,
+                forceCompress: true,
+                onMessagesArchived: (ids) => {
+                  for (const id of ids) archivedIds.add(id)
+                  setMessages((prev) => {
+                    const next = prev.map((m) => (archivedIds.has(m.id) ? { ...m, archived: true } : m))
+                    messagesRef.current = next
+                    return next
+                  })
+                },
+              })
+              .catch(() => null)
+            if (summary?.content) {
+              l2 = summary.content
+              if (archivedIds.size > 0) {
+                contextMsgs = contextMsgs.filter(
+                  (m) => !archivedIds.has(m.id) || m.id === userMessageId,
+                )
+              }
+              assembled = await assemblerRef.current!.build({
+                l0,
+                l1,
+                l2,
+                messages: withIntentCue(contextMsgs),
+              })
+            }
+            setGenerationPhase('thinking')
+          }
+        }
+
+        setContextBudget(assembled.budget)
         setCacheEpoch(assembled.cacheEpoch)
 
         const runGen = async () =>
           llmRef.current!.generate(assembled.messages, {
-            maxNewTokens: prefs.maxNewTokens || 512,
+            maxNewTokens: currentPrefs.maxNewTokens || 512,
             stream: true,
             cacheEpoch: assembled.cacheEpoch,
             imageMessageId: images ? userMessageId : undefined,
             audioPcm16k,
             images: images?.map((i) => ({ rgba: i.rgba, width: i.width, height: i.height })),
-            temperature: prefs.temperature,
-            topP: prefs.topP,
-            topK: prefs.topK,
-            enableThinking: prefs.thinkingEnabled,
+            temperature: currentPrefs.temperature,
+            topP: currentPrefs.topP,
+            topK: currentPrefs.topK,
+            enableThinking: currentPrefs.thinkingEnabled,
             onToken: (partial) => {
               activeRequestIdRef.current = 'active'
               const cleanPartial = partial.replace(/\[(?:selfie|foto|photo|snap|pic)[^\]]*\]?/gi, '').trimEnd()
-              setStreamingText(cleanPartial)
+              streamingChannelRef.current!.set(cleanPartial)
             },
             onProgress: (p) => {
               if (p.phase === 'downloading' || p.phase === 'loading_cache' || p.phase === 'loading_onnx') {
@@ -1695,8 +1761,8 @@ export function App() {
           setLastGenStats(gen.stats)
         }
 
-        const shouldAttachSelfie =
-          !gen.aborted && (Boolean(selfieMatch) || normalized.wantsSelfie)
+        // Only attach a selfie when the user explicitly asked for one (never on spontaneous model hallucinations)
+        const shouldAttachSelfie = !gen.aborted && Boolean(selfieMatch)
 
         const replyEmotion: EmotionId = shouldAttachSelfie
           ? (intentRequestedEmotion ??
@@ -1705,17 +1771,19 @@ export function App() {
 
         let finalText =
           normalized.text ||
-          (prefs.language === 'ja'
+          (currentPrefs.language === 'ja'
             ? 'うん、ここにいるよ！話して？'
-            : prefs.language === 'en'
+            : currentPrefs.language === 'en'
               ? "I'm here, tell me!"
               : 'Eccomi, dimmi pure!')
 
+        let replacedWithSelfieFallback = false
         if (shouldAttachSelfie && isAiPhotoRefusal(finalText)) {
-          finalText = buildSelfieFallbackCaption(prefs.language, replyEmotion)
+          finalText = buildSelfieFallbackCaption(currentPrefs.language, replyEmotion)
+          replacedWithSelfieFallback = true
         }
 
-        setStreamingText('')
+        streamingChannelRef.current!.set('')
         setGenerationPhase('idle')
         setEmotion(replyEmotion)
 
@@ -1747,12 +1815,17 @@ export function App() {
 
         characterAdapter.playExpression(replyEmotion)
 
+        // Never persist `[selfie]` in rawContent (prevents few-shot selfie repetition on future turns);
+        // keep exact raw model output on normal turns so incremental KV-cache hits cleanly.
+        const rawWithoutSelfie = gen.text
+          .replace(/\s*\[(?:selfie|foto|photo|snap|pic)[^\]]*\]/gi, '')
+          .trim()
         const savedReply = await appendMessage(conversationId, {
           role: 'assistant',
           content: shouldReplyAsVoice ? '' : finalText,
-          rawContent: shouldAttachSelfie
-            ? `${finalText} [selfie] [${replyEmotion}]`
-            : gen.text.trim() || finalText,
+          rawContent: replacedWithSelfieFallback
+            ? `${finalText} [${replyEmotion}]`
+            : rawWithoutSelfie || finalText,
           transcript: shouldReplyAsVoice ? finalText : undefined,
           isVoiceMessage: shouldReplyAsVoice,
           imageDataUrl: selfieAttachment?.dataUrl,
@@ -1764,7 +1837,7 @@ export function App() {
           await prepareVoiceReplyBubble(
             savedReply,
             finalText,
-            prefs.autoPlayVoiceReplies,
+            currentPrefs.autoPlayVoiceReplies,
           )
         }
         if (!gen.aborted) {
@@ -1776,59 +1849,35 @@ export function App() {
           await intentRegistryRef.current!.runAfterReply(matchedIntents, intentActions)
         }
 
-        // Background tasks: Rolling summary + Memory Bank learning (§8.6, §8.7, §8.9)
-        // Deferred until after Luna's reply emotion, speech playback, AND user typing pause!
-        if (!isAnonymousChat) {
+        // Optional Memory Bank learning ONLY when user explicitly enabled Memory Bank
+        // (context compression now runs cleanly at the 75% threshold instead of colliding with typing!).
+        if (!isAnonymousChat && currentPrefs.memoryEnabled) {
           const bridge = new WorkerLlmBridge(llmRef.current!)
           userTurnCounterRef.current += 1
-          const shouldLearn = prefs.memoryEnabled && userTurnCounterRef.current % MEMORY_REFRESH_EVERY === 0
+          const shouldLearn = userTurnCounterRef.current % MEMORY_REFRESH_EVERY === 0
 
-          if (!shouldLearn && prefs.memoryEnabled) {
+          if (!shouldLearn) {
             // Regex-only fast fact extraction uses zero WebGPU — run immediately
             const latestUser = contextMsgs.filter((m) => m.role === 'user').slice(-1)
             void memoryBankRef.current!
               .learnFromMessages(latestUser, null)
               .then(setFacts)
               .catch(() => undefined)
-          }
-
-          const needsSummary = shouldSummarize(assembled.overflowMessages, tokenCounterRef.current!)
-          const hasDeferredLlmWork = shouldLearn || needsSummary
-          if (hasDeferredLlmWork) {
-            const overflowSnapshot = assembled.overflowMessages
+          } else {
             const recentSnapshot = contextMsgs.slice(-MEMORY_REFRESH_EVERY)
-            const customExtract = prefs.customExtractionPrompt
-            const customSummary = prefs.customSummaryPrompt
+            const customExtract = currentPrefs.customExtractionPrompt
             scheduleDeferredBackgroundAi(async () => {
-              if (shouldLearn) {
-                const updatedFacts = await memoryBankRef.current!.learnFromMessages(
-                  recentSnapshot,
-                  bridge,
-                  customExtract,
-                )
-                setFacts(updatedFacts)
-              }
-              if (needsSummary) {
-                await summaryMgrRef.current!.refreshIfNeeded({
-                  conversationId,
-                  overflowMessages: overflowSnapshot,
-                  llmBridge: bridge,
-                  customSummaryPrompt: customSummary,
-                  onMessagesArchived: (ids) => {
-                    const idSet = new Set(ids)
-                    setMessages((prev) => {
-                      const next = prev.map((m) => (idSet.has(m.id) ? { ...m, archived: true } : m))
-                      messagesRef.current = next
-                      return next
-                    })
-                  },
-                })
-              }
+              const updatedFacts = await memoryBankRef.current!.learnFromMessages(
+                recentSnapshot,
+                bridge,
+                customExtract,
+              )
+              setFacts(updatedFacts)
             })
           }
         }
       } catch (err) {
-        setStreamingText('')
+        streamingChannelRef.current!.set('')
         setIsGenerating(false)
         characterAdapter.setPerformanceMode?.(constrainedDevice ? 'eco' : 'full', {
           targetFps: constrainedDevice ? 30 : 60,
@@ -1850,15 +1899,22 @@ export function App() {
     [
       activeCharacter,
       activeDevice,
+      addBondPoints,
       appendMessage,
       cancelDeferredBackgroundAi,
       characterAdapter,
+      closeTicTacToe,
       constrainedDevice,
       conversationId,
+      handleUpdatePrefs,
       isAnonymousChat,
-      prefs,
+      openTicTacToe,
       prepareVoiceReplyBubble,
       scheduleDeferredBackgroundAi,
+      sleepModel,
+      startFocusTimer,
+      stopFocusTimer,
+      wakeModel,
       willUseWebGpu,
     ],
   )
@@ -1969,13 +2025,19 @@ export function App() {
         cancelDeferredBackgroundAi()
         llmRef.current?.abortBackgroundTask()
 
-        // Keep WebGL2 gently alive in eco mode (18 FPS) with thinking expression during ASR
         const needsGpuYield = activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice
         setGenerationPhase('thinking')
         setIsGenerating(true)
-        setStreamingText('')
+        streamingChannelRef.current!.set('')
         setEmotion('thinking')
-        if (needsGpuYield) {
+        if (constrainedDevice && (activeDevice === 'webgpu' || willUseWebGpu)) {
+          characterAdapter.setPerformanceMode?.('suspended', {
+            targetFps: 0,
+            autonomousIdle: false,
+            holdExpression: 'thinking',
+          })
+          suspendedForAsr = true
+        } else if (needsGpuYield) {
           characterAdapter.setPerformanceMode?.('eco', { targetFps: 18, autonomousIdle: false })
           characterAdapter.playExpression('thinking')
           suspendedForAsr = true
@@ -2140,6 +2202,7 @@ export function App() {
     setIsAnonymousChat(false)
     setConversationId(conv.id)
     setMessages([])
+    setContextBudget(null)
     setEmotion('smile')
   }, [activeCharacter])
 
@@ -2155,8 +2218,86 @@ export function App() {
     setIsAnonymousChat(true)
     setConversationId(`anon-${crypto.randomUUID()}`)
     setMessages([])
+    setContextBudget(null)
     setEmotion('smile')
   }, [])
+
+  const handleManualCompressContext = useCallback(async () => {
+    if (
+      isAnonymousChat ||
+      !conversationId ||
+      !llmRef.current?.isReady() ||
+      activeRequestIdRef.current !== null
+    ) {
+      return
+    }
+    const currentPrefs = prefsRef.current
+    const unarchived: Message[] = messagesRef.current
+      .filter((m) => m.role !== 'system' && !m.isOnboarding && !m.archived)
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.rawContent || m.content || m.transcript || '',
+        createdAt: m.createdAt,
+        archived: m.archived,
+      }))
+    const toCompress = selectMessagesToCompress(unarchived, 4)
+    if (toCompress.length < 2) return
+
+    cancelDeferredBackgroundAi()
+    setStatus('thinking')
+    setGenerationPhase('compressing')
+    setIsGenerating(true)
+    activeRequestIdRef.current = 'compress'
+    try {
+      const bridge = new WorkerLlmBridge(llmRef.current!)
+      const archivedIds = new Set<string>()
+      const summary = await summaryMgrRef.current!.refreshIfNeeded({
+        conversationId,
+        overflowMessages: toCompress,
+        llmBridge: bridge,
+        customSummaryPrompt: currentPrefs.customSummaryPrompt,
+        forceCompress: true,
+        onMessagesArchived: (ids) => {
+          for (const id of ids) archivedIds.add(id)
+          setMessages((prev) => {
+            const next = prev.map((m) => (archivedIds.has(m.id) ? { ...m, archived: true } : m))
+            messagesRef.current = next
+            return next
+          })
+        },
+      })
+      if (summary?.content) {
+        await assemblerRef.current!.invalidate()
+        setCacheEpoch(assemblerRef.current!.getEpoch())
+        setContextBudget((prev) => {
+          if (!prev) return null
+          const retainedMsgs = unarchived.filter((m) => !archivedIds.has(m.id))
+          const newL2 = tokenCounterRef.current!.count(`## Dove eravamo rimasti\n${summary.content}`)
+          const newL3 = tokenCounterRef.current!.countMessages(retainedMsgs)
+          const totalTokens = prev.l0Tokens + prev.l1Tokens + newL2 + newL3 + 4
+          const utilization = totalTokens / prev.totalBudget
+          return {
+            ...prev,
+            l2Tokens: newL2,
+            l3Tokens: newL3,
+            totalTokens,
+            utilization,
+            shouldCompact: utilization >= currentPrefs.compactThreshold,
+          }
+        })
+      }
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (activeRequestIdRef.current === 'compress') {
+        activeRequestIdRef.current = null
+      }
+      setGenerationPhase('idle')
+      setIsGenerating(false)
+      setStatus('ready')
+    }
+  }, [cancelDeferredBackgroundAi, conversationId, isAnonymousChat])
 
   const handleDownloadComponent = useCallback(
     async (id: ComponentId) => {
@@ -2232,6 +2373,51 @@ export function App() {
     [handleVoiceRecorded],
   )
   const handleVoiceError = useCallback((msg: string) => setGlobalError(msg), [])
+  const handleOpenCharacter = useCallback(() => setCharacterModalOpen(true), [])
+  const handleOpenMemory = useCallback(() => setMemoryOpen(true), [])
+  const handleNewChatClick = useCallback(() => {
+    void handleNewChat()
+  }, [handleNewChat])
+  const handleNewAnonymousChatClick = useCallback(() => {
+    void handleNewAnonymousChat()
+  }, [handleNewAnonymousChat])
+  const handleOpenSettings = useCallback(() => {
+    setSettingsTab('base')
+    setSettingsOpen(true)
+    void refreshComponentsAndStorage()
+  }, [refreshComponentsAndStorage])
+  const handleWakeClick = useCallback(() => {
+    void wakeModel()
+  }, [wakeModel])
+  const handleConfirmMetered = useCallback(() => {
+    handleUpdatePrefs({ meteredDownloadAllowed: true })
+    onboardingRef.current!.setMeteredPromptPending(false)
+    if (conversationId) void startLlmDownload(conversationId)
+  }, [conversationId, handleUpdatePrefs, startLlmDownload])
+  const handleRetryDownload = useCallback(() => {
+    if (conversationId) void startLlmDownload(conversationId)
+  }, [conversationId, startLlmDownload])
+  const handleOpenComponentsTab = useCallback(() => {
+    setSettingsTab('components')
+    setSettingsOpen(true)
+  }, [])
+  const handleContinueDegraded = useCallback(() => {
+    onboardingRef.current!.enableDegradedMode()
+    setInitialBootPending(false)
+    setStatus('degraded')
+  }, [])
+
+  const contextPercent = contextBudget ? Math.min(100, Math.round(contextBudget.utilization * 100)) : 0
+  const showContextMeter =
+    !isAnonymousChat &&
+    contextBudget !== null &&
+    (contextBudget.utilization >= 0.55 || generationPhase === 'compressing')
+  const canManualCompress =
+    prefs.contextCompressionEnabled &&
+    onboardingState.llmReady &&
+    !isGenerating &&
+    contextBudget !== null &&
+    contextBudget.utilization >= 0.65
 
   return (
     <div class={`app-shell${gpuDecision.softenVisualEffects ? ' gpu-busy' : ''}`}>
@@ -2243,15 +2429,11 @@ export function App() {
         showMemoryBadge={prefs.memoryEnabled && !isAnonymousChat}
         isAnonymousChat={isAnonymousChat}
         hasWebGPU={capabilities?.hasWebGPU ?? false}
-        onOpenCharacter={() => setCharacterModalOpen(true)}
-        onOpenMemory={() => setMemoryOpen(true)}
-        onNewChat={() => void handleNewChat()}
-        onNewAnonymousChat={() => void handleNewAnonymousChat()}
-        onOpenSettings={() => {
-          setSettingsTab('base')
-          setSettingsOpen(true)
-          void refreshComponentsAndStorage()
-        }}
+        onOpenCharacter={handleOpenCharacter}
+        onOpenMemory={handleOpenMemory}
+        onNewChat={handleNewChatClick}
+        onNewAnonymousChat={handleNewAnonymousChatClick}
+        onOpenSettings={handleOpenSettings}
       />
 
       {globalError && (
@@ -2299,7 +2481,7 @@ export function App() {
         <section class="chat-sheet" aria-label="Chat">
           <Chat
             messages={messages}
-            streamingText={streamingText}
+            streamingChannel={streamingChannelRef.current!}
             generationPhase={generationPhase}
             playback={playbackState}
             showTranscriptDefault={prefs.showTranscripts}
@@ -2333,25 +2515,37 @@ export function App() {
                   : '~3.38 GB'
             }
             isSleeping={isModelSleeping}
-            onWake={() => void wakeModel()}
-            onConfirmMetered={() => {
-              handleUpdatePrefs({ meteredDownloadAllowed: true })
-              onboardingRef.current!.setMeteredPromptPending(false)
-              if (conversationId) void startLlmDownload(conversationId)
-            }}
-            onRetry={() => {
-              if (conversationId) void startLlmDownload(conversationId)
-            }}
-            onOpenComponents={() => {
-              setSettingsTab('components')
-              setSettingsOpen(true)
-            }}
-            onContinueDegraded={() => {
-              onboardingRef.current!.enableDegradedMode()
-              setInitialBootPending(false)
-              setStatus('degraded')
-            }}
+            onWake={handleWakeClick}
+            onConfirmMetered={handleConfirmMetered}
+            onRetry={handleRetryDownload}
+            onOpenComponents={handleOpenComponentsTab}
+            onContinueDegraded={handleContinueDegraded}
           />
+
+          {showContextMeter && (
+            <div class="context-meter-bar" role="status">
+              <span class="context-meter-label">
+                {generationPhase === 'compressing'
+                  ? t(prefs.language, 'chat.compressingContext')
+                  : t(prefs.language, 'chat.contextUsage', { percent: contextPercent })}
+              </span>
+              <span class="context-meter-track" aria-hidden="true">
+                <span
+                  class={`context-meter-fill${contextPercent >= 75 ? ' warn' : ''}`}
+                  style={{ width: `${contextPercent}%` }}
+                />
+              </span>
+              {canManualCompress && (
+                <button
+                  type="button"
+                  class="context-compress-btn"
+                  onClick={() => void handleManualCompressContext()}
+                >
+                  {t(prefs.language, 'chat.compressContext')}
+                </button>
+              )}
+            </div>
+          )}
 
           <InputBar
             externalDraft={externalDraft}
@@ -2569,6 +2763,7 @@ export function App() {
             cacheEpoch={cacheEpoch}
             activeDevice={activeDevice}
             lastGenStats={lastGenStats}
+            contextBudget={contextBudget}
             llmReady={onboardingState.llmReady}
             isModelSleeping={isModelSleeping}
             onSleepModel={() => {

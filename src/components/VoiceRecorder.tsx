@@ -1,3 +1,4 @@
+import { memo } from 'preact/compat'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { t, type Language } from '../utils/i18n'
 
@@ -17,7 +18,7 @@ function formatTimer(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
 }
 
-export function VoiceRecorder({
+export const VoiceRecorder = memo(function VoiceRecorder({
   visible,
   disabled,
   language,
@@ -170,4 +171,4 @@ export function VoiceRecorder({
       🎤
     </button>
   )
-}
+})

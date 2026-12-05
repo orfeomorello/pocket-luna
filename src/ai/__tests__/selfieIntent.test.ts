@@ -45,6 +45,10 @@ describe('detectSelfieIntent', () => {
     expect(detectSelfieIntent('Non mandarmi foto per favore').triggered).toBe(false)
     expect(detectSelfieIntent("Don't send a selfie").triggered).toBe(false)
     expect(detectSelfieIntent('Mi piace fare foto al tramonto').triggered).toBe(false)
+    expect(detectSelfieIntent('Ogni tanto partono a caso i selfie durante la discussione').triggered).toBe(false)
+    expect(detectSelfieIntent('Oggi ho fatto un selfie con Marco').triggered).toBe(false)
+    expect(detectSelfieIntent('Fai bene a curare la tua immagine').triggered).toBe(false)
+    expect(detectSelfieIntent('Why do selfies trigger randomly in chat?').triggered).toBe(false)
     expect(
       detectSelfieIntent('Descrivi questa foto', { hasUserImages: true }).triggered,
     ).toBe(false)

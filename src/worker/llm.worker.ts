@@ -4,9 +4,17 @@ import {
   InterruptableStoppingCriteria,
   RawImage,
   StoppingCriteriaList,
+  Tensor,
   TextStreamer,
   env,
 } from '@huggingface/transformers'
+import {
+  buildIncrementalInputIds,
+  canContinueKvCache,
+  extractIncrementalDeltaText,
+  resolveEosTokenId,
+  type KvCacheEntry,
+} from './kvCache'
 import { createOpfsModelCache } from '../ai/modelCache'
 import {
   SessionLoadCoordinator,
@@ -265,8 +273,8 @@ let activeDevice: LlmDevice = 'wasm'
 // Keep last attached images in worker RAM so follow-up turns can reference them without re-uploading
 let cachedImages: { messageId: string; rawImages: RawImage[]; epoch: number } | null = null
 
-// Keep KV-cache across text-only turns in the same cacheEpoch when token prefix matches
-let kvCacheState: { epoch: number; tokenIds: bigint[]; pastKeyValues: unknown } | null = null
+// Keep KV-cache across text-only turns in the same cacheEpoch using incremental delta prefill
+let kvCacheState: KvCacheEntry | null = null
 let kvCacheDisabledForSession = false
 let lastLoadConfig: {
   modelId: string
@@ -697,97 +705,159 @@ async function runGenerationInner(params: {
   })
 
   const enableThinking = Boolean(params.enableThinking) && !params.greedy
-  const prompt: string = processor.apply_chat_template(hfMessages, {
-    tokenize: false,
-    add_generation_prompt: true,
-    enable_thinking: enableThinking,
-  })
+  const isUtilityCall = params.cacheEpoch === 0
+  const canUseKvCache =
+    !kvCacheDisabledForSession && params.cacheEpoch > 0 && !rawImagesForTurn && !hasAudio
 
-  const inputs = await processor(
-    prompt,
-    rawImagesForTurn && rawImagesForTurn.length > 0
-      ? rawImagesForTurn.length === 1
-        ? rawImagesForTurn[0]
-        : rawImagesForTurn
-      : null,
-    hasAudio ? params.audioPcm16k! : null,
-  )
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const buildFullInputs = async (): Promise<Record<string, any>> => {
+    const prompt: string = processor.apply_chat_template(hfMessages, {
+      tokenize: false,
+      add_generation_prompt: true,
+      enable_thinking: enableThinking,
+    })
+    return processor(
+      prompt,
+      rawImagesForTurn && rawImagesForTurn.length > 0
+        ? rawImagesForTurn.length === 1
+          ? rawImagesForTurn[0]
+          : rawImagesForTurn
+        : null,
+      hasAudio ? params.audioPcm16k! : null,
+    )
+  }
+
+  // Try incremental KV-cache continuation first (feeds ONLY the new user turn delta tokens
+  // into `past_key_values`, avoiding full prompt re-prefill and fixing Gemma 4's empty-thought
+  // chat-template divergence between active generation prompts and historical turns).
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let inputs: Record<string, any> | null = null
+  let kvCacheHit = false
+
+  if (
+    canUseKvCache &&
+    canContinueKvCache(kvCacheState, {
+      epoch: params.cacheEpoch,
+      enableThinking,
+      messages: params.messages,
+    })
+  ) {
+    const newUserMsg = params.messages[params.messages.length - 1]
+    if (newUserMsg && kvCacheState) {
+      try {
+        const deltaText = extractIncrementalDeltaText(
+          (probeMsgs, opts) => processor.apply_chat_template(probeMsgs, opts),
+          newUserMsg.content,
+          enableThinking,
+        )
+        if (deltaText) {
+          const encodedDelta = processor.tokenizer(deltaText, { add_special_tokens: false })
+          const rawDelta = encodedDelta?.input_ids?.data as ArrayLike<number | bigint> | undefined
+          const deltaTokens = rawDelta ? Array.from(rawDelta, (v) => BigInt(v)) : []
+          const built = buildIncrementalInputIds(kvCacheState, deltaTokens)
+          if (built) {
+            const totalLen = built.fullInputIds.length
+            const inputIdsTensor = new Tensor(
+              'int64',
+              BigInt64Array.from(built.fullInputIds),
+              [1, totalLen],
+            )
+            const attentionMaskTensor = new Tensor(
+              'int64',
+              new BigInt64Array(totalLen).fill(1n),
+              [1, totalLen],
+            )
+            inputs = {
+              input_ids: inputIdsTensor,
+              attention_mask: attentionMaskTensor,
+            }
+            kvCacheHit = true
+          }
+        }
+      } catch {
+        // Fall through cleanly to full prompt tokenization
+        inputs = null
+        kvCacheHit = false
+      }
+    }
+  }
+
+  if (!inputs) {
+    if (!isUtilityCall && kvCacheState !== null) {
+      // Free stale GPU KV-cache buffers before allocating new ones
+      clearKvCache()
+    }
+    inputs = await buildFullInputs()
+  }
 
   const genStart = performance.now()
   let firstTokenAt: number | null = null
   let lastStreamPostAt = 0
   let streamedText = ''
-  const streamer = params.stream
-    ? new TextStreamer(processor.tokenizer, {
-        skip_prompt: true,
-        skip_special_tokens: true,
-        callback_function: (tokenText: string) => {
-          if (aborted) return
-          const now = performance.now()
-          if (firstTokenAt === null) {
-            firstTokenAt = now
-          }
-          streamedText += tokenText
-          if (now - lastStreamPostAt >= 85) {
-            lastStreamPostAt = now
-            const clean = stripThinkingBlocks(streamedText)
-            if (clean.length > 0) {
-              post({ type: 'token', requestId: params.requestId, partial: clean })
+  const createStreamer = () =>
+    params.stream
+      ? new TextStreamer(processor.tokenizer, {
+          skip_prompt: true,
+          skip_special_tokens: true,
+          callback_function: (tokenText: string) => {
+            if (aborted) return
+            const now = performance.now()
+            if (firstTokenAt === null) {
+              firstTokenAt = now
             }
-          }
-        },
-      })
-    : undefined
+            streamedText += tokenText
+            if (now - lastStreamPostAt >= 85) {
+              lastStreamPostAt = now
+              const clean = stripThinkingBlocks(streamedText)
+              if (clean.length > 0) {
+                post({ type: 'token', requestId: params.requestId, partial: clean })
+              }
+            }
+          },
+        })
+      : undefined
 
-  const isUtilityCall = params.cacheEpoch === 0
-  const canUseKvCache =
-    !kvCacheDisabledForSession && params.cacheEpoch > 0 && !rawImagesForTurn && !hasAudio
-  const rawInputIds = inputs.input_ids?.data as ArrayLike<number | bigint> | undefined
-  const inputIds: bigint[] = rawInputIds
-    ? Array.from(rawInputIds, (v) => BigInt(v))
-    : []
-
-  let kvCacheHit =
-    canUseKvCache &&
-    kvCacheState !== null &&
-    kvCacheState.epoch === params.cacheEpoch &&
-    inputIds.length > kvCacheState.tokenIds.length &&
-    kvCacheState.tokenIds.every((id, i) => inputIds[i] === id)
-
-  if (!isUtilityCall && !kvCacheHit && kvCacheState !== null) {
-    // Free stale GPU KV-cache buffers before allocating new ones
-    clearKvCache()
-  }
+  let streamer = createStreamer()
 
   const effectiveMaxNewTokens = enableThinking
     ? Math.max(params.maxNewTokens, 1024)
     : params.maxNewTokens
 
-  const generateOpts: Record<string, unknown> = params.greedy
-    ? {
-        ...inputs,
-        max_new_tokens: effectiveMaxNewTokens,
-        do_sample: false,
-        stopping_criteria: criteriaList,
-        ...(streamer ? { streamer } : {}),
+  const buildGenerateOpts = (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    modelInputs: Record<string, any>,
+    useCache: boolean,
+    withPastKv: boolean,
+    activeStreamer: TextStreamer | undefined,
+  ): Record<string, unknown> => {
+    const opts: Record<string, unknown> = params.greedy
+      ? {
+          ...modelInputs,
+          max_new_tokens: effectiveMaxNewTokens,
+          do_sample: false,
+          stopping_criteria: criteriaList,
+          ...(activeStreamer ? { streamer: activeStreamer } : {}),
+        }
+      : {
+          ...modelInputs,
+          max_new_tokens: effectiveMaxNewTokens,
+          do_sample: true,
+          temperature: Math.max(0.05, Math.min(2.0, params.temperature ?? 1.0)),
+          top_k: Math.max(1, Math.min(200, Math.round(params.topK ?? 64))),
+          top_p: Math.max(0.1, Math.min(1.0, params.topP ?? 0.95)),
+          stopping_criteria: criteriaList,
+          ...(activeStreamer ? { streamer: activeStreamer } : {}),
+        }
+    if (useCache) {
+      opts.return_dict_in_generate = true
+      if (withPastKv && kvCacheState) {
+        opts.past_key_values = kvCacheState.pastKeyValues
       }
-    : {
-        ...inputs,
-        max_new_tokens: effectiveMaxNewTokens,
-        do_sample: true,
-        temperature: Math.max(0.05, Math.min(2.0, params.temperature ?? 1.0)),
-        top_k: Math.max(1, Math.min(200, Math.round(params.topK ?? 64))),
-        top_p: Math.max(0.1, Math.min(1.0, params.topP ?? 0.95)),
-        stopping_criteria: criteriaList,
-        ...(streamer ? { streamer } : {}),
-      }
-
-  if (canUseKvCache) {
-    generateOpts.return_dict_in_generate = true
-    if (kvCacheHit) {
-      generateOpts.past_key_values = kvCacheState!.pastKeyValues
     }
+    return opts
   }
+
+  let generateOpts = buildGenerateOpts(inputs, canUseKvCache, kvCacheHit, streamer)
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let outputs: any
@@ -795,10 +865,9 @@ async function runGenerationInner(params: {
     outputs = await model.generate(generateOpts)
   } catch (err) {
     if (isGpuDeviceLostError(err) && lastLoadConfig) {
+      const wasIncremental = kvCacheHit
       clearKvCache()
       kvCacheDisabledForSession = true
-      delete generateOpts.return_dict_in_generate
-      delete generateOpts.past_key_values
       kvCacheHit = false
 
       await disposeModel()
@@ -812,6 +881,13 @@ async function runGenerationInner(params: {
         activeDevice = 'webgpu'
         loadedKey = `${lastLoadConfig.modelId}:${lastLoadConfig.dtype}:webgpu`
         lastLoadConfig = { ...lastLoadConfig, device: 'webgpu' }
+        if (wasIncremental) {
+          inputs = await buildFullInputs()
+        }
+        streamedText = ''
+        firstTokenAt = null
+        streamer = createStreamer()
+        generateOpts = buildGenerateOpts(inputs, false, false, streamer)
         outputs = await model.generate(generateOpts)
       } catch (retryErr) {
         if (isGpuDeviceLostError(retryErr)) {
@@ -824,7 +900,11 @@ async function runGenerationInner(params: {
     } else if (kvCacheHit) {
       clearKvCache()
       kvCacheHit = false
-      delete generateOpts.past_key_values
+      inputs = await buildFullInputs()
+      streamedText = ''
+      firstTokenAt = null
+      streamer = createStreamer()
+      generateOpts = buildGenerateOpts(inputs, canUseKvCache, false, streamer)
       outputs = await model.generate(generateOpts)
     } else {
       throw err
@@ -840,10 +920,48 @@ async function runGenerationInner(params: {
   const finalText = stripThinkingBlocks(decoded[0] ?? streamedText)
 
   if (canUseKvCache && !aborted && outputs?.past_key_values && sequences?.data) {
-    kvCacheState = {
-      epoch: params.cacheEpoch,
-      tokenIds: Array.from(sequences.data as ArrayLike<number | bigint>, (v) => BigInt(v)),
-      pastKeyValues: outputs.past_key_values,
+    const seqIds = Array.from(sequences.data as ArrayLike<number | bigint>, (v) => BigInt(v))
+    const pkv = outputs.past_key_values as { get_seq_length?: () => number; dispose?: () => void }
+    const pastLength =
+      typeof pkv.get_seq_length === 'function' ? pkv.get_seq_length() : seqIds.length - 1
+    const turnEndId = processor?.tokenizer?.convert_tokens_to_ids?.('<turn|>')
+    const legacyTurnEndId = processor?.tokenizer?.convert_tokens_to_ids?.('<end_of_turn>')
+    const eosTokenId = resolveEosTokenId(
+      seqIds[seqIds.length - 1],
+      model?.generation_config?.eos_token_id,
+      model?.config?.eos_token_id,
+      processor?.tokenizer?.eos_token_id,
+      typeof turnEndId === 'number' && turnEndId >= 0 ? turnEndId : undefined,
+      typeof legacyTurnEndId === 'number' && legacyTurnEndId >= 0 ? legacyTurnEndId : undefined,
+    )
+    if (eosTokenId !== null && pastLength > 0 && pastLength <= seqIds.length) {
+      kvCacheState = {
+        epoch: params.cacheEpoch,
+        enableThinking,
+        sequenceIds: seqIds,
+        pastLength,
+        eosTokenId,
+        promptMessages: params.messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+        })),
+        generatedReplyTrimmed: finalText.trim(),
+        pastKeyValues: outputs.past_key_values,
+      }
+    } else {
+      // Turn stopped on max_new_tokens without closing EOS: dispose cleanly so next turn re-prefills accurately
+      kvCacheState = {
+        epoch: params.cacheEpoch,
+        enableThinking,
+        sequenceIds: seqIds,
+        pastLength,
+        eosTokenId: null,
+        promptMessages: [],
+        generatedReplyTrimmed: '',
+        pastKeyValues: outputs.past_key_values,
+      }
+      clearKvCache()
     }
   } else if (!isUtilityCall && (!canUseKvCache || aborted)) {
     clearKvCache()

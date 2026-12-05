@@ -2,6 +2,7 @@ import { IkiMotion, IkiPlayer } from '@ikijs/engine'
 import { StandardParameter, loadIkiModel, type IkiModel } from '@ikijs/format'
 import type { EmotionId } from '../ai/responseNormalizer'
 import type { StagePerformanceMode } from '../utils/gpuGovernor'
+import { isMobileDevice } from '../utils/storage'
 import type {
   CharacterActivityState,
   CharacterAdapter,
@@ -530,7 +531,8 @@ export class IkiCharacterAdapter implements CharacterAdapter {
 
   private applyCanvasSize(width: number, height: number): void {
     if (!this.canvas) return
-    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const maxDpr = isMobileDevice() ? 1.5 : 2
+    const dpr = Math.min(maxDpr, window.devicePixelRatio || 1)
     this.canvas.width = Math.max(1, Math.floor(width * dpr))
     this.canvas.height = Math.max(1, Math.floor(height * dpr))
   }

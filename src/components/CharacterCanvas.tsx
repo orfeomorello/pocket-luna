@@ -15,8 +15,69 @@ import { getBondTier } from '../utils/bond'
 import type { GpuLoadReason, StagePerformanceMode } from '../utils/gpuGovernor'
 import { t, type Language } from '../utils/i18n'
 import { isOpusSupported } from '../audio/musicTracks'
+import { useMusicPlaying } from '../audio/useMusicPlayer'
 import { MusicMiniPlayer } from './MusicMiniPlayer'
 import { MusicPanel } from './MusicPanel'
+
+/** Isolated stage audio button showing a crossed-out speaker icon by default when music is off. */
+const StageMusicButton = memo(function StageMusicButton({
+  language,
+  open,
+  onClick,
+}: {
+  language: Language
+  open: boolean
+  onClick: () => void
+}) {
+  const playing = useMusicPlaying()
+  const label = playing ? t(language, 'music.btn') : t(language, 'music.btnMuted')
+
+  return (
+    <button
+      type="button"
+      class={`scene-picker-btn${open ? ' open' : ''}${playing ? ' music-active' : ' music-muted'}`}
+      onClick={onClick}
+      aria-expanded={open}
+      aria-haspopup="dialog"
+      aria-label={label}
+      title={label}
+    >
+      {playing ? (
+        <svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+        </svg>
+      ) : (
+        <svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <line x1="23" y1="9" x2="17" y2="15" />
+          <line x1="17" y1="9" x2="23" y2="15" />
+        </svg>
+      )}
+    </button>
+  )
+})
 
 export type ResolvedTimeOfDay = 'morning' | 'sunset' | 'night'
 
@@ -272,16 +333,17 @@ export const CharacterCanvas = memo(function CharacterCanvas({
 
   // Close stage popovers cleanly on Escape
   useEffect(() => {
-    if (!menuOpen && !intentsOpen) return
+    if (!menuOpen && !intentsOpen && !musicOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMenuOpen(false)
         setIntentsOpen(false)
+        setMusicOpen(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [intentsOpen, menuOpen])
+  }, [intentsOpen, menuOpen, musicOpen])
 
   // Clear resize-while-suspended portrait cover when resuming live WebGL2 rendering
   useEffect(() => {
@@ -405,9 +467,10 @@ export const CharacterCanvas = memo(function CharacterCanvas({
   }
 
   const handlePointerDown = (e: PointerEvent) => {
-    if (menuOpen || intentsOpen) {
+    if (menuOpen || intentsOpen || musicOpen) {
       setMenuOpen(false)
       setIntentsOpen(false)
+      setMusicOpen(false)
       return
     }
     if (performanceMode === 'suspended') return
@@ -654,35 +717,15 @@ export const CharacterCanvas = memo(function CharacterCanvas({
           onClick={(e) => e.stopPropagation()}
         >
           {musicSupported && (
-            <button
-              type="button"
-              class={`scene-picker-btn${musicOpen ? ' open' : ''}`}
+            <StageMusicButton
+              language={language}
+              open={musicOpen}
               onClick={() => {
                 setMenuOpen(false)
                 setIntentsOpen(false)
                 setMusicOpen((v) => !v)
               }}
-              aria-expanded={musicOpen}
-              aria-haspopup="dialog"
-              aria-label={t(language, 'music.btn')}
-              title={t(language, 'music.btn')}
-            >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M9 18V5l12-2v13" />
-                <circle cx="6" cy="18" r="3" />
-                <circle cx="18" cy="16" r="3" />
-              </svg>
-            </button>
+            />
           )}
 
           {musicOpen && (

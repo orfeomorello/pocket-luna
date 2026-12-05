@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks'
 import type { ComponentDescriptor, ComponentId } from '../ai/componentManager'
+import type { ContextBudget } from '../ai/context/types'
 import type { LlmGenStats } from '../ai/llm'
 import { t, type Language } from '../utils/i18n'
 import type {
@@ -27,6 +28,7 @@ interface SettingsDrawerProps {
   cacheEpoch: number
   activeDevice: 'webgpu' | 'wasm'
   lastGenStats: LlmGenStats | null
+  contextBudget?: ContextBudget | null
   llmReady?: boolean
   isModelSleeping?: boolean
   onSleepModel?: () => void
@@ -59,6 +61,7 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
     cacheEpoch,
     activeDevice,
     lastGenStats,
+    contextBudget = null,
     llmReady = false,
     isModelSleeping = false,
     onSleepModel,
@@ -254,6 +257,24 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
 
               <div class="card-item">
                 <label class="row-between" style={{ cursor: 'pointer' }}>
+                  <span>{t(lang, 'settings.contextCompression')}</span>
+                  <input
+                    type="checkbox"
+                    checked={prefs.contextCompressionEnabled}
+                    onChange={(e) =>
+                      onUpdatePrefs({
+                        contextCompressionEnabled: (e.target as HTMLInputElement).checked,
+                      })
+                    }
+                  />
+                </label>
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                  {t(lang, 'settings.contextCompressionHint')}
+                </div>
+              </div>
+
+              <div class="card-item">
+                <label class="row-between" style={{ cursor: 'pointer' }}>
                   <span>{t(lang, 'settings.memoryEnabled')}</span>
                   <input
                     type="checkbox"
@@ -351,6 +372,16 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                     <strong>{t(lang, 'settings.adv.lastSpeed')}:</strong>{' '}
                     {lastGenStats.tokensPerSec} tok/s · TTFT {(lastGenStats.ttftMs / 1000).toFixed(2)}s · KV-cache{' '}
                     {lastGenStats.kvCacheHit ? 'hit' : 'miss'}
+                  </div>
+                )}
+                {contextBudget && (
+                  <div style={{ marginTop: '4px' }}>
+                    <strong>
+                      {t(lang, 'chat.contextUsage', {
+                        percent: Math.min(100, Math.round(contextBudget.utilization * 100)),
+                      })}
+                    </strong>{' '}
+                    ({contextBudget.totalTokens} / {contextBudget.totalBudget} tok)
                   </div>
                 )}
               </div>

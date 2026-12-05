@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'preact/hooks'
 import { getMusicPlayer, type MusicRepeat, type MusicState } from './musicPlayer'
-import { MUSIC_TRACKS, findTrack, isOpusSupported } from './musicTracks'
+import { BUNDLED_TRACKS, MUSIC_TRACKS, findTrack, isOpusSupported } from './musicTracks'
 import { downloadTrack, removeTrack, refreshAvailability } from './musicCache'
+import { isMobileDevice } from '../utils/storage'
 
 export interface MusicUiSnapshot {
   state: MusicState
@@ -46,10 +47,20 @@ function ensureWired(): void {
 }
 
 function playableIds(available: Record<string, boolean>): string[] {
-  return MUSIC_TRACKS.filter((track) => available[track.id]).map((track) => track.id)
+  const catalog = isMobileDevice() ? BUNDLED_TRACKS : MUSIC_TRACKS
+  return catalog.filter((track) => available[track.id]).map((track) => track.id)
 }
 
 async function refresh(): Promise<void> {
+  // On mobile keep only the single offline bundled track (zero Cache API probes or optional downloads)
+  if (isMobileDevice()) {
+    const available: Record<string, boolean> = Object.fromEntries(
+      BUNDLED_TRACKS.map((t) => [t.id, true] as const),
+    )
+    patch({ available })
+    player.setPlaylist(playableIds(available))
+    return
+  }
   const available = await refreshAvailability()
   patch({ available })
   player.setPlaylist(playableIds(available))
@@ -173,6 +184,22 @@ export function useMusicPlayer() {
     ...snap,
     actions: musicActions,
   }
+}
+
+/**
+ * Lightweight boolean hook that ONLY re-renders when playback starts or pauses
+ * (ignoring 1 Hz `timeupdate` ticks), ideal for the muted/active audio button on the stage.
+ */
+export function useMusicPlaying(): boolean {
+  const [playing, setPlaying] = useState(() => player.getState().playing)
+
+  useEffect(() => {
+    return player.subscribe((state) => {
+      setPlaying((prev) => (prev === state.playing ? prev : state.playing))
+    })
+  }, [])
+
+  return playing
 }
 
 export type MusicActions = typeof musicActions

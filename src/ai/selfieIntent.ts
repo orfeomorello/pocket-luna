@@ -11,28 +11,35 @@ export interface SelfieIntentResult {
 const NEGATIVE_GUARD =
   /\b(?:non\s+(?:mi\s+)?(?:mandar\w*|inviar\w*|far\w*|scattar\w*)|basta|smettila\s+di|senza|don'?t\s+(?:send|take)|no\s+(?:more\s+)?(?:selfies?|photos?|pics?|pictures?))\b/i
 
-// User talking about their OWN photo or asking the AI to look at an image they sent
+// User talking about their OWN photo/selfie or asking the AI to look at an image they sent
 const USER_OWN_PHOTO_GUARD =
-  /\b(?:ti\s+(?:ho\s+)?mandat[oa]|ti\s+mando|ti\s+invio|ho\s+(?:fatto|scattato|trovato|preso)\s+(?:una\s+)?foto|guarda\s+(?:questa|la\s+mia)\s+foto|descrivi\s+(?:questa|la)\s+foto|cosa\s+(?:c'?è|vedi)\s+(?:in|nella)\s+(?:questa\s+)?foto|la\s+mia\s+foto|nella\s+mia\s+foto|i\s+took\s+a\s+(?:photo|pic|picture|selfie)|here(?:'s|\s+is)\s+(?:a|my)\s+(?:photo|pic|picture|selfie)|look\s+at\s+(?:this|my)\s+(?:photo|pic|picture)|describe\s+this\s+(?:photo|pic|picture|image))\b/i
+  /\b(?:ti\s+(?:ho\s+)?mandat[oa]|ti\s+mando|ti\s+invio|ho\s+(?:fatto|scattato|trovato|preso)\s+(?:una\s+|un\s+)?(?:foto|selfie|autoscatto)|guarda\s+(?:questa|questo|la\s+mia|il\s+mio)\s+(?:foto|selfie)|descrivi\s+(?:questa|la)\s+foto|cosa\s+(?:c'?è|vedi)\s+(?:in|nella)\s+(?:questa\s+)?foto|la\s+mia\s+foto|nella\s+mia\s+foto|il\s+mio\s+selfie|un\s+mio\s+selfie|i\s+took\s+a\s+(?:photo|pic|picture|selfie)|here(?:'s|\s+is)\s+(?:a|my)\s+(?:photo|pic|picture|selfie)|look\s+at\s+(?:this|my)\s+(?:photo|pic|picture|selfie)|describe\s+this\s+(?:photo|pic|picture|image))\b/i
 
 // Direct selfie keywords (Italian + English + Japanese)
 const SELFIE_WORD = /\b(?:selfie|autoscatto)\b|自撮り|セルフィー/i
 
+// Explicit request cues required alongside the word "selfie" (so discussing selfies never triggers one)
+const SELFIE_REQUEST_CUE =
+  /\b(?:mandami|mi\s+mandi|mandamene|inviami|mi\s+invii|fammi|fatti|scatta(?:ti|mi)?|fai\s+un\s+(?:selfie|autoscatto)|passami|vorrei\s+un|voglio\s+un|posso\s+avere|un\s+tuo|una\s+tua|send(?:\s+me)?|take|snap|give\s+me|show\s+me|can\s+i\s+(?:get|have|see)|your\s+selfie)\b|撮って|とって|送って|おくって|見せて|みせて|ちょうだい|ください/i
+
+const STANDALONE_SELFIE_CMD =
+  /^(?:un\s+|il\s+|a\s+|one\s+)?(?:selfie|autoscatto)(?:\s+(?:sorridente|timido|carino|con\s+l['’]occhiolino|veloce|subito|please|now|smiling|shy|wink\w*))?[!?.…]*$/i
+
 const REQUEST_PHOTO_JA =
   /(?:写真|しゃしん|顔|笑顔).{0,10}(?:撮って|とって|送って|おくって|見せて|みせて|ちょうだい|ください)|(?:撮って|送って|見せて).{0,6}(?:写真|しゃしん)/
 
-// Action + photo/pic patterns directed at the companion
+// Action + photo/pic patterns directed at the companion (bounded, never crossing punctuation or generic "immagine")
 const REQUEST_PHOTO_IT =
-  /\b(?:mandami|mi\s+mandi|mandamene|inviami|mi\s+invii|fammi|fatti|scatta(?:ti|mi)?|fai|passami|vorrei|voglio|posso\s+avere|mi\s+fai\s+vedere|fammi\s+vedere)\b[\s\S]{0,36}\b(?:foto|fotina|fotografia|scatto|ritratto|immagine)\b/i
+  /\b(?:mandami|mi\s+mandi|mandamene|inviami|mi\s+invii|fammi|fatti|scatta(?:ti|mi)?|fai\s+(?:una|un)|passami|vorrei\s+(?:una|un)|voglio\s+(?:una|un)|posso\s+avere|mi\s+fai\s+vedere|fammi\s+vedere)\b[^.,;!?]{0,24}\b(?:foto|fotina|fotografia|scatto|ritratto)\b/i
 
 const YOUR_PHOTO_IT =
-  /\b(?:una\s+tua\s+foto|una\s+foto\s+tua|una\s+foto\s+di\s+te|la\s+tua\s+foto|una\s+tua\s+fotina|un\s+tuo\s+ritratto|una\s+tua\s+immagine)\b/i
+  /\b(?:una\s+tua\s+foto|una\s+foto\s+tua|una\s+foto\s+di\s+te|la\s+tua\s+foto|una\s+tua\s+fotina|un\s+tuo\s+ritratto)\b/i
 
 const SEE_YOU_IT =
   /\b(?:posso\s+vederti|voglio\s+vederti|fatti\s+vedere|fammi\s+vedere\s+(?:come\s+sei|come\s+stai|la\s+tua\s+faccia|il\s+tuo\s+viso|un\s+tuo\s+sorriso|il\s+tuo\s+sorriso|una\s+faccia\s+\w+)|mi\s+fai\s+vedere\s+(?:come\s+sei|la\s+tua\s+faccia|il\s+tuo\s+viso))\b/i
 
 const REQUEST_PHOTO_EN =
-  /\b(?:send(?:\s+me)?|take|snap|give\s+me|show\s+me|can\s+i\s+(?:get|have|see))\b[\s\S]{0,32}\b(?:photo|pic|picture|snapshot|portrait)\b/i
+  /\b(?:send(?:\s+me)?|take|snap|give\s+me|show\s+me|can\s+i\s+(?:get|have|see))\b[^.,;!?]{0,24}\b(?:photo|pic|picture|snapshot|portrait)\b/i
 
 const YOUR_PHOTO_EN =
   /\b(?:(?:a\s+)?(?:photo|pic|picture|portrait|snapshot)\s+of\s+(?:you|yourself)|your\s+(?:photo|pic|picture|face))\b/i
@@ -93,13 +100,17 @@ export function detectSelfieIntent(
     return { triggered: false, requestedEmotion: null }
   }
 
-  // Direct mention of "selfie" / "autoscatto"
+  // Direct mention of "selfie" / "autoscatto" — require an explicit request cue (or standalone command)
+  // so talking ABOUT selfies ("partono i selfie a caso", "oggi ho fatto un selfie") never triggers one.
   const mentionsSelfie = SELFIE_WORD.test(text)
   if (mentionsSelfie) {
-    if (USER_OWN_PHOTO_GUARD.test(text) && !/\b(?:tuo|tua|mandami|mi\s+mandi|fammi|fatti|scatta|send\s+me|take\s+a)\b/i.test(text)) {
+    if (USER_OWN_PHOTO_GUARD.test(text) && !/\b(?:tuo|tua|mandami|mi\s+mandi|fammi|fatti|scattati|send\s+me|take\s+a\s+selfie\s+for\s+me)\b/i.test(text)) {
       return { triggered: false, requestedEmotion: null }
     }
-    return { triggered: true, requestedEmotion: extractRequestedSelfieEmotion(text) }
+    if (STANDALONE_SELFIE_CMD.test(text) || SELFIE_REQUEST_CUE.test(text)) {
+      return { triggered: true, requestedEmotion: extractRequestedSelfieEmotion(text) }
+    }
+    return { triggered: false, requestedEmotion: null }
   }
 
   // If user just attached images, only trigger if they explicitly asked for a photo OF HER

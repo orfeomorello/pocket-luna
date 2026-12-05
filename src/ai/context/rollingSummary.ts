@@ -41,6 +41,27 @@ export function selectBoundedSummaryMessages(
   return picked
 }
 
+/**
+ * Selects older unarchived messages to fold into the L2 rolling summary when
+ * context utilization approaches the compact threshold (e.g. 75%), while keeping
+ * at least `keepRecentMessages` live turns aligned on a user-turn boundary.
+ */
+export function selectMessagesToCompress(
+  messages: Message[],
+  keepRecentMessages = 4,
+): Message[] {
+  const unarchived = messages.filter((m) => m.role !== 'system' && !m.archived)
+  if (unarchived.length <= keepRecentMessages) return []
+
+  let cut = unarchived.length - keepRecentMessages
+  // Align the retained tail start onto a user turn so the live window never begins with an orphan assistant reply
+  while (cut > 0 && unarchived[cut]?.role !== 'user') {
+    cut--
+  }
+  if (cut < 2) return []
+  return unarchived.slice(0, cut)
+}
+
 export function shouldSummarize(
   overflowMessages: Message[],
   tokenCounter: TokenCounter,
@@ -116,6 +137,8 @@ export class RollingSummaryManager {
     llmBridge: LlmBridge
     customSummaryPrompt?: string
     forceRebuild?: boolean
+    /** Compress the provided `overflowMessages` immediately even if below message/token trigger counts (e.g. 75% budget compaction). */
+    forceCompress?: boolean
     onMessagesArchived?: (ids: string[]) => void
   }): Promise<SummaryRecord | null> {
     const {
@@ -124,11 +147,15 @@ export class RollingSummaryManager {
       llmBridge,
       customSummaryPrompt,
       forceRebuild,
+      forceCompress,
       onMessagesArchived,
     } = params
     const unarchived = overflowMessages.filter((m) => m.role !== 'system' && !m.archived)
 
-    if (!forceRebuild && !shouldSummarize(unarchived, this.tokenCounter)) {
+    if (!forceRebuild && !forceCompress && !shouldSummarize(unarchived, this.tokenCounter)) {
+      return this.getLatestSummary(conversationId)
+    }
+    if (forceCompress && !forceRebuild && unarchived.length === 0) {
       return this.getLatestSummary(conversationId)
     }
 

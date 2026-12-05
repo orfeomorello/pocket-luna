@@ -7,6 +7,7 @@ import {
   RollingSummaryManager,
   cleanSummaryOutput,
   selectBoundedSummaryMessages,
+  selectMessagesToCompress,
   shouldSummarize,
 } from '../rollingSummary'
 import { TokenCounter } from '../tokenCounter'
@@ -83,5 +84,46 @@ describe('RollingSummaryManager', () => {
     expect(bounded.length).toBeLessThan(longHistory.length)
     expect(bounded[bounded.length - 1]?.id).toBe('long-149')
     expect(tc.countMessages(bounded)).toBeLessThanOrEqual(MAX_SUMMARY_SOURCE_TOKENS)
+  })
+
+  it('selectMessagesToCompress picks older unarchived turns aligned to a user boundary and supports forceCompress', async () => {
+    const testDb = new OfflineAICompanionDB(`test-rs-compact-${crypto.randomUUID()}`)
+    const tc = new TokenCounter()
+    const mgr = new RollingSummaryManager(testDb, tc)
+    const convId = 'conv-compact'
+
+    const msgs: Message[] = Array.from({ length: 8 }, (_, i) => ({
+      id: `c-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `Turn ${i} with plenty of detail`,
+      createdAt: i * 100,
+      archived: false,
+    }))
+    await testDb.messages.bulkPut(msgs.map((m) => ({ ...m, conversationId: convId, archived: false })))
+
+    // Keeping last 4 messages leaves the first 4 (ending right before user turn c-4)
+    const toCompress = selectMessagesToCompress(msgs, 4)
+    expect(toCompress.map((m) => m.id)).toEqual(['c-0', 'c-1', 'c-2', 'c-3'])
+
+    const archived: string[] = []
+    const fakeBridge: LlmBridge = {
+      generate: async () => ({ text: 'ok', aborted: false }),
+      summarize: async () => '## Cosa stiamo facendo\nDiscussione compatta.',
+      extractFacts: async () => '',
+      countTokens: (t) => tc.count(t),
+    }
+
+    // Even with only 4 messages (below the 12-message trigger), forceCompress summarizes & archives them
+    const summary = await mgr.refreshIfNeeded({
+      conversationId: convId,
+      overflowMessages: toCompress,
+      llmBridge: fakeBridge,
+      forceCompress: true,
+      onMessagesArchived: (ids) => archived.push(...ids),
+    })
+    expect(summary?.content).toContain('Discussione compatta')
+    expect(archived).toEqual(['c-0', 'c-1', 'c-2', 'c-3'])
+
+    await testDb.delete()
   })
 })

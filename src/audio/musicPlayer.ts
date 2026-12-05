@@ -1,6 +1,7 @@
 import { getAudioBus } from './audioBus'
 import { findTrack, type MusicTrack } from './musicTracks'
 import { resolveTrackSource } from './musicCache'
+import { isMobileDevice } from '../utils/storage'
 
 export type MusicRepeat = 'off' | 'one' | 'all'
 
@@ -34,6 +35,7 @@ interface Slot {
  * than the browser's own buffer.
  */
 export class MusicPlayer {
+  private readonly singleSlot: boolean
   private slots: [Slot | null, Slot | null] = [null, null]
   private activeSlotIndex: 0 | 1 = 0
   private fadeTimers: [ReturnType<typeof setTimeout> | null, ReturnType<typeof setTimeout> | null] = [
@@ -54,8 +56,13 @@ export class MusicPlayer {
   private volume = DEFAULT_VOLUME
   private positionSec = 0
   private durationSec = 0
+  private lastEmittedSec = -1
   private listeners = new Set<MusicListener>()
   private switchToken = 0
+
+  constructor(opts?: { singleSlot?: boolean }) {
+    this.singleSlot = Boolean(opts?.singleSlot)
+  }
 
   getState(): MusicState {
     return {
@@ -264,9 +271,16 @@ export class MusicPlayer {
   private wireEvents(slot: Slot, index: 0 | 1): void {
     slot.el.addEventListener('timeupdate', () => {
       if (this.activeSlotIndex !== index) return
+      const curSec = Math.floor(slot.el.currentTime)
+      const nextDuration = Number.isFinite(slot.el.duration) ? slot.el.duration : this.durationSec
+      const durationChanged = Math.abs(nextDuration - this.durationSec) > 0.5
       this.positionSec = slot.el.currentTime
-      this.durationSec = Number.isFinite(slot.el.duration) ? slot.el.duration : this.durationSec
-      this.emit()
+      this.durationSec = nextDuration
+      // Throttle UI emissions to 1 Hz (once per displayed second) instead of 4–6 Hz
+      if (curSec !== this.lastEmittedSec || durationChanged) {
+        this.lastEmittedSec = curSec
+        this.emit()
+      }
     })
     slot.el.addEventListener('loadedmetadata', () => {
       if (this.activeSlotIndex !== index) return
@@ -313,9 +327,10 @@ export class MusicPlayer {
 
     const token = ++this.switchToken
     const fromIndex = this.activeSlotIndex
-    const toIndex: 0 | 1 = fromIndex === 0 ? 1 : 0
-    const fromSlot = this.slots[fromIndex]
+    const toIndex: 0 | 1 = this.singleSlot ? 0 : fromIndex === 0 ? 1 : 0
+    const fromSlot = this.singleSlot ? null : this.slots[fromIndex]
     const toSlot = this.ensureSlot(toIndex)
+    this.lastEmittedSec = -1
 
     const source = await resolveTrackSource(track)
     if (token !== this.switchToken) return
@@ -387,8 +402,8 @@ export class MusicPlayer {
 
 let player: MusicPlayer | null = null
 
-/** Returns the app-wide music player singleton. */
+/** Returns the app-wide music player singleton (single-slot lightweight mode on mobile). */
 export function getMusicPlayer(): MusicPlayer {
-  if (!player) player = new MusicPlayer()
+  if (!player) player = new MusicPlayer({ singleSlot: isMobileDevice() })
   return player
 }
