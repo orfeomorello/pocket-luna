@@ -1,13 +1,14 @@
 import type { AmbientSoundId } from '../character/types'
+import { getAudioBus } from './audioBus'
 
 /**
  * Zero-asset procedural ambient audio engine powered purely by the Web Audio API.
  * Synthesizes soft rain, cozy café murmur, and gentle ocean waves using filtered
  * noise buffers (~0 KB bundle impact, 100% offline, auto-pauses when tab is hidden).
+ * All nodes route through the shared audio bus so they can be ducked and suspended
+ * together with the music and the voice.
  */
 export class AmbientSoundEngine {
-  private ctx: AudioContext | null = null
-  private masterGain: GainNode | null = null
   private activeNodes: AudioNode[] = []
   private currentMode: AmbientSoundId = 'off'
   private volume = 0.22
@@ -19,21 +20,12 @@ export class AmbientSoundEngine {
 
   setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(0.6, vol))
-    if (this.masterGain && this.ctx && !this.mutedByVisibility && this.currentMode !== 'off') {
-      this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.15)
-    }
+    getAudioBus().setAmbientVolume(this.volume)
   }
 
   setTabHidden(hidden: boolean): void {
     this.mutedByVisibility = hidden
-    if (!this.ctx || !this.masterGain || this.currentMode === 'off') return
-    const target = hidden ? 0.0001 : this.volume
-    this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.2)
-    if (hidden) {
-      void this.ctx.suspend().catch(() => undefined)
-    } else {
-      void this.ctx.resume().catch(() => undefined)
-    }
+    getAudioBus().setTabHidden(hidden)
   }
 
   /** Plays a soft, warm two-note bell chime (e.g. when a focus timer finishes). */
@@ -41,9 +33,6 @@ export class AmbientSoundEngine {
     if (typeof AudioContext === 'undefined') return
     try {
       const ctx = this.ensureContext()
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => undefined)
-      }
       const now = ctx.currentTime
       const notes = [587.33, 880.0] // D5 -> A5 gentle fifth
       notes.forEach((freq, idx) => {
@@ -55,7 +44,7 @@ export class AmbientSoundEngine {
         gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.16 + 0.03)
         gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.16 + 0.85)
         osc.connect(gain)
-        gain.connect(ctx.destination)
+        gain.connect(getAudioBus().bus('ambient'))
         osc.start(now + idx * 0.16)
         osc.stop(now + idx * 0.16 + 0.9)
       })
@@ -71,9 +60,6 @@ export class AmbientSoundEngine {
     this.stopSources()
     this.currentMode = mode
     if (mode === 'off' || typeof AudioContext === 'undefined') {
-      if (this.ctx && this.ctx.state === 'running') {
-        void this.ctx.suspend().catch(() => undefined)
-      }
       return
     }
 
@@ -83,14 +69,8 @@ export class AmbientSoundEngine {
         void ctx.resume().catch(() => undefined)
       }
 
-      const master = this.masterGain!
-      master.gain.cancelScheduledValues(ctx.currentTime)
-      master.gain.setValueAtTime(0.0001, ctx.currentTime)
-      master.gain.setTargetAtTime(
-        this.mutedByVisibility ? 0.0001 : this.volume,
-        ctx.currentTime,
-        0.35,
-      )
+      const master = getAudioBus().bus('ambient')
+      getAudioBus().setAmbientVolume(this.volume)
 
       if (mode === 'rain') {
         this.buildRainGraph(ctx, master)
@@ -107,21 +87,10 @@ export class AmbientSoundEngine {
   destroy(): void {
     this.stopSources()
     this.currentMode = 'off'
-    if (this.ctx) {
-      void this.ctx.close().catch(() => undefined)
-      this.ctx = null
-      this.masterGain = null
-    }
   }
 
   private ensureContext(): AudioContext {
-    if (!this.ctx) {
-      this.ctx = new AudioContext()
-      this.masterGain = this.ctx.createGain()
-      this.masterGain.gain.value = 0.0001
-      this.masterGain.connect(this.ctx.destination)
-    }
-    return this.ctx
+    return getAudioBus().context
   }
 
   private createNoiseBuffer(ctx: AudioContext, seconds: number, kind: 'pink' | 'brown'): AudioBuffer {

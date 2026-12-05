@@ -1,4 +1,4 @@
-const CACHE_NAME = 'offline-ai-companion-shell-v5'
+const CACHE_NAME = 'offline-ai-companion-shell-v6'
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -14,6 +14,7 @@ const APP_SHELL = [
   '/scenes/library.webp',
   '/scenes/rooftop.webp',
   '/scenes/pizzeria.webp',
+  '/music/tears-in-the-rain.opus',
 ]
 
 self.addEventListener('install', (event) => {
@@ -43,6 +44,22 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url)
   // Never intercept external model weight requests; transformers.js manages its own Cache API.
   if (url.origin !== self.location.origin) return
+
+  // Optional music tracks are owned by the dedicated "pocket-luna-music-v1" cache:
+  // serve them from there, but never duplicate them into the app shell cache.
+  if (url.pathname.startsWith('/music/optional/')) {
+    if (req.cache === 'no-store') {
+      event.respondWith(fetch(req))
+      return
+    }
+    event.respondWith(
+      caches
+        .open('pocket-luna-music-v1')
+        .then((cache) => cache.match(req))
+        .then((cached) => cached || fetch(req)),
+    )
+    return
+  }
 
   if (req.mode === 'navigate') {
     event.respondWith(

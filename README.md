@@ -17,10 +17,11 @@ A **100% offline, mobile-first, privacy-first** web app to chat with an animated
   - `L2`: Background Rolling Summary with periodic anti-drift rebuild
   - `L3`: Recent message window trimmed cleanly on user turn boundaries
 - **2.5D Character Engine (`src/character/`)**: `@ikijs/engine` + `@ikijs/format` (MIT) with built-in **Luna** in lightweight WebP format, 16 facial expressions, lip-sync, gaze tracking, hair physics, **8 scenes** (Café, Room, Sakura, Beach, Library, Rooftop, Italian Pizzeria, Neutral), dynamic lighting, **CSS weather** (rain/snow), **procedural ambient audio** via Web Audio API (0 KB MP3s), and a **bond progression** system. Automatic folder-based character roster (`public/characters/<slug>/`) with Python 2.5D rig generator in `scripts/generate_iki_character.py` (see [docs/ANIME-CHARACTER-WORKFLOW.md](docs/ANIME-CHARACTER-WORKFLOW.md)).
-- **Modular Intent Substrate (`src/ai/intents/`)**: extensible registry (with a discreet top-right quick-actions guide and tap-to-try examples) for in-chat selfies, scene/lighting/weather switching, ambient sounds, exact date/time, focus timer/Pomodoro with audio chime, **interactive Tic-Tac-Toe (`❌⭕`)**, fair mini-games (dice, coin flip, picker, rock-paper-scissors), expressions, explicit memory, voice mode control, and goodnight/auto-sleep.
+- **Modular Intent Substrate (`src/ai/intents/`)**: extensible registry (with a discreet top-right quick-actions guide and tap-to-try examples) for in-chat selfies, scene/lighting/weather switching, ambient sounds, **background music playback**, exact date/time, focus timer/Pomodoro with audio chime, **interactive Tic-Tac-Toe (`❌⭕`)**, fair mini-games (dice, coin flip, picker, rock-paper-scissors), expressions, explicit memory, voice mode control, and goodnight/auto-sleep.
 - **Voice (`src/ai/tts.ts`, `src/audio/waveform.ts`, `src/components/VoiceRecorder.tsx`)**:
   - **Voice input**: microphone recording with DSP (`echoCancellation`, `noiseSuppression`, `autoGainControl`), DC-offset removal, silence trimming, and safe normalization; **transcribe-first (greedy ASR) → text reply** pipeline (with automatic fallback to direct audio if transcription is empty) to preserve full reply quality and KV-cache.
   - **Voice output**: local `WebSpeechTtsEngine` with automatic best system voice selection (Neural/Natural/Online for IT/EN/JA) rendered in WhatsApp/Telegram-style `AudioBubble`s with collapsible transcripts.
+- **Music Pack (`src/audio/musicPlayer.ts`, `src/audio/audioBus.ts`)**: optional **Ogg Opus** background music (AI-generated with Treblo — see [Music Credits](#music-credits)). One track ships inside the app shell (`public/music/tears-in-the-rain.opus`, precached by the service worker, always available offline); the other four are downloaded **on demand** into the Cache API and served from the same host under `/music/optional/`. Streaming player (no full-file decode, flat memory on mobile) with **crossfade**, shuffle, repeat, volume, a compact mini-player over the stage, voice intents (`"metti della musica"`, `"prossima canzone"`, `"metti Tears in the Rain"`) and a music section in Settings. Ambient sound, music and Luna's voice all run on a **single shared Web Audio bus**, so the music is **automatically ducked** whenever she speaks and the whole graph is suspended when the tab is hidden.
 
 ## Adding a Custom `.iki` Character
 1. Open the **Character** panel (tap the character name in the top-left corner).
@@ -74,7 +75,7 @@ In practice: Treblo places **no usage restrictions** on the tracks you generate 
 
 Only the optimized Ogg Opus files are redistributed here: the original MP3 exports are not shipped, to keep the repository footprint minimal. The tracks remain downloadable from your own Treblo account, where they were generated.
 
-The app's built-in **ambient audio stays fully procedural** (Web Audio API, 0 KB of assets); the Treblo pack is an optional add-on, never required at runtime.
+The app's built-in **ambient audio stays fully procedural** (Web Audio API, 0 KB of assets); the Treblo pack is an optional add-on, never required at runtime. Inside the app, *"Tears in the Rain"* is bundled and precached by the service worker, while the other four are downloaded on demand into the Cache API.
 
 > Music in the promo videos: *"Tears in the Rain"* — generated with [Treblo](https://treblo.com).
 

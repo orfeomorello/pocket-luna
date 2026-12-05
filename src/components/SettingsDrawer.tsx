@@ -14,6 +14,7 @@ import type {
 } from '../utils/preferences'
 import type { DeviceCapabilities, StorageEstimateInfo } from '../utils/storage'
 import { ComponentsPanel } from './ComponentsPanel'
+import { MusicPanel } from './MusicPanel'
 
 interface SettingsDrawerProps {
   open: boolean
@@ -182,6 +183,14 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                   step={0.05}
                   value={prefs.speed}
                   onInput={(e) => onUpdatePrefs({ speed: Number((e.target as HTMLInputElement).value) })}
+                />
+              </div>
+
+              <div class="field-group music-settings-group">
+                <MusicPanel
+                  language={lang}
+                  variant="section"
+                  onEnabledChange={(musicEnabled) => onUpdatePrefs({ musicEnabled })}
                 />
               </div>
 

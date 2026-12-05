@@ -3,6 +3,7 @@ import { dateTimeIntent } from './builtins/dateTime'
 import { expressionIntent } from './builtins/expression'
 import { goodnightSleepIntent } from './builtins/goodnight'
 import { miniGameIntent } from './builtins/miniGame'
+import { musicIntent } from './builtins/music'
 import { rememberFactIntent } from './builtins/remember'
 import { changeSceneIntent } from './builtins/scene'
 import { selfieIntent } from './builtins/selfie'
@@ -33,6 +34,7 @@ export {
   focusTimerIntent,
   goodnightSleepIntent,
   miniGameIntent,
+  musicIntent,
   rememberFactIntent,
   selfieIntent,
   ticTacToeIntent,
@@ -49,6 +51,7 @@ export function createDefaultIntentRegistry(): IntentRegistry {
     .register(changeTimeIntent)
     .register(changeWeatherIntent)
     .register(ambientSoundIntent)
+    .register(musicIntent)
     .register(voiceModeIntent)
     .register(rememberFactIntent)
     .register(focusTimerIntent)

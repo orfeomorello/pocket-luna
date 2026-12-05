@@ -46,7 +46,10 @@ import {
 } from './ai/intents'
 import { TtsManager } from './ai/tts'
 import { AmbientSoundEngine } from './audio/ambientSound'
+import { getAudioBus } from './audio/audioBus'
 import { AudioPlaybackManager, type PlaybackState } from './audio/audioPlayback'
+import { getMusicPlayer } from './audio/musicPlayer'
+import { musicActions } from './audio/useMusicPlayer'
 import {
   computeWaveformFromAudioBuffer,
   estimateSpeechDuration,
@@ -530,6 +533,7 @@ export function App() {
       cancelAnimationFrame(speechTimerRef.current)
       speechTimerRef.current = null
     }
+    getAudioBus().unduck('tts')
     if (activeSpeechMsgIdRef.current) {
       activeSpeechMsgIdRef.current = null
       ttsRef.current?.stop()
@@ -567,6 +571,7 @@ export function App() {
       const myMsgId = msg.id
       activeSpeechMsgIdRef.current = myMsgId
       setStatus('speaking')
+      getAudioBus().duck('tts')
 
       let speechStarted = false
       let speechStartMs = performance.now()
@@ -636,7 +641,17 @@ export function App() {
           },
         )
         .then((res) => {
-          if (res.cancelled) return
+          if (res.cancelled) {
+            if (activeSpeechMsgIdRef.current === myMsgId) {
+              getAudioBus().unduck('tts')
+            }
+            return
+          }
+          if (activeSpeechMsgIdRef.current === myMsgId) {
+            stopSpeechPlayback()
+          }
+        })
+        .catch(() => {
           if (activeSpeechMsgIdRef.current === myMsgId) {
             stopSpeechPlayback()
           }
@@ -1068,8 +1083,48 @@ export function App() {
     ambientSoundRef.current?.setTabHidden(tabHidden)
   }, [tabHidden])
 
+  // Duck background music while the user is recording a voice message
+  useEffect(() => {
+    const bus = getAudioBus()
+    if (isRecordingVoice) {
+      bus.duck('mic')
+    } else {
+      bus.unduck('mic')
+    }
+    return () => {
+      bus.unduck('mic')
+    }
+  }, [isRecordingVoice])
+
+  // --- Music pack -------------------------------------------------------------
+  // Preferences -> player. Declared before the subscription below so the player is
+  // primed with the stored values before any state can be written back.
+  useEffect(() => {
+    const player = getMusicPlayer()
+    player.setVolume(prefs.musicVolume)
+    player.setShuffle(prefs.musicShuffle)
+    player.setRepeat(prefs.musicRepeat)
+  }, [prefs.musicVolume, prefs.musicShuffle, prefs.musicRepeat])
+
+  // Player -> preferences: persist volume / shuffle / repeat / playing state from a single source of truth.
+  useEffect(() => {
+    const player = getMusicPlayer()
+    return player.subscribe((state) => {
+      setPrefs((prev) => {
+        const patch: Partial<UserPreferences> = {}
+        if (Math.abs(prev.musicVolume - state.volume) > 0.001) patch.musicVolume = state.volume
+        if (prev.musicShuffle !== state.shuffle) patch.musicShuffle = state.shuffle
+        if (prev.musicRepeat !== state.repeat) patch.musicRepeat = state.repeat
+        if (prev.musicEnabled !== state.playing) patch.musicEnabled = state.playing
+        if (Object.keys(patch).length === 0) return prev
+        return updatePreferences(patch)
+      })
+    })
+  }, [])
+
   useEffect(() => {
     return () => {
+      getMusicPlayer().stop()
       ambientSoundRef.current?.destroy()
     }
   }, [])
@@ -1341,6 +1396,21 @@ export function App() {
         },
         setAmbientSound: (sound) => {
           handleUpdatePrefs({ ambientSound: sound })
+        },
+        playMusic: () => {
+          void musicActions.play()
+        },
+        pauseMusic: () => {
+          musicActions.pause()
+        },
+        nextMusicTrack: () => {
+          void musicActions.next()
+        },
+        previousMusicTrack: () => {
+          void musicActions.previous()
+        },
+        playMusicTrack: (trackId) => {
+          void musicActions.play(trackId)
         },
         startFocusTimer,
         stopFocusTimer,

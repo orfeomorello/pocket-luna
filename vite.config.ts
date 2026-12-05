@@ -6,6 +6,19 @@ import preact from '@preact/preset-vite'
 const VIRTUAL_ROSTER_ID = 'virtual:character-roster'
 const RESOLVED_ROSTER_ID = `\0${VIRTUAL_ROSTER_ID}`
 
+/**
+ * Optional tracks of the music pack. Only "Tears in the Rain" ships inside the app
+ * bundle (public/music/); the others live in media/music-opus/ and are served from
+ * the same host under /music/optional/ so the app can download them on demand
+ * without bloating the initial payload.
+ */
+const OPTIONAL_TRACK_SLUGS = [
+  'after-the-storm',
+  'glass-bells-in-the-rain',
+  'tender-echoes',
+  'unspoken',
+]
+
 function scanCharacterRoster(rootDir: string): unknown[] {
   const charsDir = path.resolve(rootDir, 'public', 'characters')
   if (!fs.existsSync(charsDir)) return []
@@ -89,8 +102,55 @@ export function characterRosterPlugin(): Plugin {
   }
 }
 
+export function optionalMusicPlugin(): Plugin {
+  let rootDir = process.cwd()
+  let outDir = 'dist'
+  return {
+    name: 'optional-music-pack',
+    configResolved(config) {
+      rootDir = config.root
+      outDir = config.build.outDir
+    },
+    configureServer(server) {
+      const sourceDir = path.resolve(rootDir, 'media', 'music-opus')
+      server.middlewares.use((req, res, next) => {
+        const url = (req.url ?? '').split('?')[0]
+        if (!url.startsWith('/music/optional/')) {
+          next()
+          return
+        }
+        const name = path.basename(url)
+        const slug = name.replace(/\.opus$/, '')
+        if (!OPTIONAL_TRACK_SLUGS.includes(slug)) {
+          next()
+          return
+        }
+        const file = path.join(sourceDir, name)
+        if (!fs.existsSync(file)) {
+          res.statusCode = 404
+          res.end('Not found')
+          return
+        }
+        res.setHeader('Content-Type', 'audio/ogg')
+        res.setHeader('Content-Length', String(fs.statSync(file).size))
+        fs.createReadStream(file).pipe(res)
+      })
+    },
+    closeBundle() {
+      const sourceDir = path.resolve(rootDir, 'media', 'music-opus')
+      const targetDir = path.resolve(rootDir, outDir, 'music', 'optional')
+      fs.mkdirSync(targetDir, { recursive: true })
+      for (const slug of OPTIONAL_TRACK_SLUGS) {
+        const source = path.join(sourceDir, `${slug}.opus`)
+        if (!fs.existsSync(source)) continue
+        fs.copyFileSync(source, path.join(targetDir, `${slug}.opus`))
+      }
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [preact(), characterRosterPlugin()],
+  plugins: [preact(), characterRosterPlugin(), optionalMusicPlugin()],
   worker: {
     format: 'es',
   },

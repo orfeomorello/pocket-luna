@@ -21,6 +21,11 @@ function createMockActions(): IntentExecutionActions {
     setTimeOfDay: vi.fn(),
     setWeather: vi.fn(),
     setAmbientSound: vi.fn(),
+    playMusic: vi.fn(),
+    pauseMusic: vi.fn(),
+    nextMusicTrack: vi.fn(),
+    previousMusicTrack: vi.fn(),
+    playMusicTrack: vi.fn(),
     startFocusTimer: vi.fn(),
     stopFocusTimer: vi.fn(),
     openTicTacToe: vi.fn(),
@@ -162,6 +167,38 @@ describe('Modular Companion Intent Registry', () => {
     ).toEqual([])
   })
 
+  it('detects music intents and drives the player actions', async () => {
+    const registry = createDefaultIntentRegistry()
+
+    const playMatches = registry.detect('Metti della musica di sottofondo', BASE_CTX)
+    expect(playMatches.map((m) => m.intent.id)).toContain('music_player')
+    const playActions = createMockActions()
+    await registry.runBeforeReply(playMatches, playActions)
+    expect(playActions.playMusic).toHaveBeenCalled()
+
+    const pauseMatches = registry.detect('Pause the music', BASE_CTX)
+    expect(pauseMatches.map((m) => m.intent.id)).toContain('music_player')
+    const pauseActions = createMockActions()
+    await registry.runBeforeReply(pauseMatches, pauseActions)
+    expect(pauseActions.pauseMusic).toHaveBeenCalled()
+
+    const spegniMatches = registry.detect('Spegni la musica', BASE_CTX)
+    expect(spegniMatches.map((m) => m.intent.id)).toContain('music_player')
+    const spegniActions = createMockActions()
+    await registry.runBeforeReply(spegniMatches, spegniActions)
+    expect(spegniActions.pauseMusic).toHaveBeenCalled()
+
+    const nextMatches = registry.detect('prossima canzone', BASE_CTX)
+    const nextActions = createMockActions()
+    await registry.runBeforeReply(nextMatches, nextActions)
+    expect(nextActions.nextMusicTrack).toHaveBeenCalled()
+
+    const namedMatches = registry.detect('metti Tears in the Rain', BASE_CTX)
+    const namedActions = createMockActions()
+    await registry.runBeforeReply(namedMatches, namedActions)
+    expect(namedActions.playMusicTrack).toHaveBeenCalledWith('tears-in-the-rain')
+  })
+
   it('allows registering new custom intents modularly without touching core code', () => {
     const registry = createDefaultIntentRegistry()
     const customIntent: CompanionIntent<{ topic: string }> = {
@@ -182,7 +219,7 @@ describe('Modular Companion Intent Registry', () => {
     expect(registry.buildCombinedTurnCue(matches, 'it')).toContain('[Quiz: general]')
 
     const catalog = registry.getCatalog()
-    expect(catalog.length).toBe(13)
+    expect(catalog.length).toBe(14)
     for (const entry of catalog) {
       expect(entry.meta.icon.length).toBeGreaterThan(0)
       expect(entry.meta.title.it.length).toBeGreaterThan(0)

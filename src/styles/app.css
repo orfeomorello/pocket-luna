@@ -1779,3 +1779,323 @@ select:focus-visible {
   0%, 100% { opacity: 0.35; }
   50% { opacity: 1; }
 }
+
+/* ==========================================================================
+   Music pack (optional Treblo tracks): panel, mini player and controls
+   ========================================================================== */
+
+.music-popover {
+  min-width: 250px;
+  max-height: min(380px, 58dvh);
+}
+
+.music-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--text-primary);
+}
+
+.music-panel-section {
+  padding: 2px 0;
+}
+
+.music-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.music-panel-title {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.music-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.music-toggle:hover {
+  background: var(--bg-pill-hover);
+}
+
+.music-toggle.on {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+
+.music-toggle-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+.music-toggle.on .music-toggle-dot {
+  opacity: 1;
+  animation: musicPulse 1.6s infinite ease-in-out;
+}
+
+@keyframes musicPulse {
+  0%, 100% { transform: scale(0.85); opacity: 0.7; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+
+.music-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.music-row-label {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.music-row-value {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  min-width: 34px;
+  text-align: right;
+}
+
+.music-slider {
+  flex: 1;
+  min-width: 80px;
+  accent-color: var(--accent);
+}
+
+.music-row-buttons {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.music-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.music-chip.active {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+
+.music-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 190px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.music-track {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  padding: 2px 4px 2px 0;
+}
+
+.music-track.current {
+  border-color: var(--border-soft);
+  background: var(--bg-pill);
+}
+
+.music-track-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.music-track-main:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.music-track-icon {
+  font-size: 0.9rem;
+  flex-shrink: 0;
+}
+
+.music-track-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.music-track-title {
+  font-size: 0.76rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.music-track-meta {
+  font-size: 0.66rem;
+  color: var(--text-secondary);
+}
+
+.music-track-action {
+  flex-shrink: 0;
+  min-width: 30px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.music-track-action:hover:not(:disabled) {
+  background: var(--bg-pill-hover);
+  color: var(--text-primary);
+}
+
+.music-track-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.music-credit {
+  margin: 0;
+  font-size: 0.64rem;
+  color: var(--text-secondary);
+}
+
+.music-credit a {
+  color: var(--accent);
+}
+
+.music-note {
+  margin: 0;
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+}
+
+.music-settings-group {
+  margin-top: 4px;
+}
+
+/* Mini player floating over the stage */
+
+.music-mini {
+  position: absolute;
+  bottom: 10px;
+  right: 12px;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(78%, 320px);
+  padding: 6px 10px 6px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-soft);
+}
+
+.music-mini-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font-size: 0.72rem;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.music-mini-btn:hover {
+  background: var(--bg-pill-hover);
+}
+
+.music-mini-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.music-mini-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.music-mini-time {
+  font-size: 0.6rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.music-mini-progress {
+  display: block;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+
+.music-mini-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+

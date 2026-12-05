@@ -14,6 +14,9 @@ import { resolveBuiltinPortraitUrl } from '../character/roster'
 import { getBondTier } from '../utils/bond'
 import type { GpuLoadReason, StagePerformanceMode } from '../utils/gpuGovernor'
 import { t, type Language } from '../utils/i18n'
+import { isOpusSupported } from '../audio/musicTracks'
+import { MusicMiniPlayer } from './MusicMiniPlayer'
+import { MusicPanel } from './MusicPanel'
 
 export type ResolvedTimeOfDay = 'morning' | 'sunset' | 'night'
 
@@ -224,6 +227,8 @@ export const CharacterCanvas = memo(function CharacterCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [intentsOpen, setIntentsOpen] = useState(false)
+  const [musicOpen, setMusicOpen] = useState(false)
+  const musicSupported = useMemo(() => isOpusSupported(), [])
   const [effectiveTime, setEffectiveTime] = useState<ResolvedTimeOfDay>(() =>
     resolveTimeOfDay(timeOfDay),
   )
@@ -640,81 +645,131 @@ export const CharacterCanvas = memo(function CharacterCanvas({
         </span>
       ))}
 
-      {/* Top-right discreet sparkles icon: opens auto-generated guide of available Companion Intents */}
-      {intentCatalog.length > 0 && (
+      {/* Top-right HUD: music toggle + auto-generated guide of available Companion Intents */}
+      {(intentCatalog.length > 0 || musicSupported) && (
         <div
           class="stage-hud-top-right"
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
-          <button
-            type="button"
-            class={`scene-picker-btn${intentsOpen ? ' open' : ''}`}
-            onClick={() => {
-              setMenuOpen(false)
-              setIntentsOpen((v) => !v)
-            }}
-            aria-expanded={intentsOpen}
-            aria-haspopup="dialog"
-            aria-label={t(language, 'stage.intentsBtn')}
-            title={t(language, 'stage.intentsBtn')}
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          {musicSupported && (
+            <button
+              type="button"
+              class={`scene-picker-btn${musicOpen ? ' open' : ''}`}
+              onClick={() => {
+                setMenuOpen(false)
+                setIntentsOpen(false)
+                setMusicOpen((v) => !v)
+              }}
+              aria-expanded={musicOpen}
+              aria-haspopup="dialog"
+              aria-label={t(language, 'music.btn')}
+              title={t(language, 'music.btn')}
             >
-              <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
-              <path d="M19 3v3" />
-              <path d="M17.5 4.5h3" />
-              <path d="M5 17v3" />
-              <path d="M3.5 18.5h3" />
-            </svg>
-          </button>
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M9 18V5l12-2v13" />
+                <circle cx="6" cy="18" r="3" />
+                <circle cx="18" cy="16" r="3" />
+              </svg>
+            </button>
+          )}
 
-          {intentsOpen && (
+          {musicOpen && (
             <div
-              class="scene-popover intents-popover"
+              class="scene-popover music-popover"
               role="dialog"
-              aria-label={t(language, 'stage.intentsTitle')}
+              aria-label={t(language, 'music.title')}
             >
-              <div class="scene-popover-title">{t(language, 'stage.intentsTitle')}</div>
-              <div class="intents-popover-hint">{t(language, 'stage.intentsHint')}</div>
-              <div class="intents-list">
-                {intentCatalog.map(({ id, meta }) => {
-                  const exampleText = meta.example[language] ?? meta.example.it
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      class="intent-row-btn"
-                      onClick={() => {
-                        onSelectIntentExample?.(exampleText)
-                        setIntentsOpen(false)
-                      }}
-                    >
-                      <span class="intent-row-icon" aria-hidden="true">
-                        {meta.icon}
-                      </span>
-                      <span class="intent-row-body">
-                        <span class="intent-row-title">{meta.title[language] ?? meta.title.it}</span>
-                        <span class="intent-row-example">“{exampleText}”</span>
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
+              <MusicPanel language={language} />
             </div>
+          )}
+
+          {intentCatalog.length > 0 && (
+            <>
+              <button
+                type="button"
+                class={`scene-picker-btn${intentsOpen ? ' open' : ''}`}
+                onClick={() => {
+                  setMenuOpen(false)
+                  setMusicOpen(false)
+                  setIntentsOpen((v) => !v)
+                }}
+                aria-expanded={intentsOpen}
+                aria-haspopup="dialog"
+                aria-label={t(language, 'stage.intentsBtn')}
+                title={t(language, 'stage.intentsBtn')}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+                  <path d="M19 3v3" />
+                  <path d="M17.5 4.5h3" />
+                  <path d="M5 17v3" />
+                  <path d="M3.5 18.5h3" />
+                </svg>
+              </button>
+
+              {intentsOpen && (
+                <div
+                  class="scene-popover intents-popover"
+                  role="dialog"
+                  aria-label={t(language, 'stage.intentsTitle')}
+                >
+                  <div class="scene-popover-title">{t(language, 'stage.intentsTitle')}</div>
+                  <div class="intents-popover-hint">{t(language, 'stage.intentsHint')}</div>
+                  <div class="intents-list">
+                    {intentCatalog.map(({ id, meta }) => {
+                      const exampleText = meta.example[language] ?? meta.example.it
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          class="intent-row-btn"
+                          onClick={() => {
+                            onSelectIntentExample?.(exampleText)
+                            setIntentsOpen(false)
+                          }}
+                        >
+                          <span class="intent-row-icon" aria-hidden="true">
+                            {meta.icon}
+                          </span>
+                          <span class="intent-row-body">
+                            <span class="intent-row-title">{meta.title[language] ?? meta.title.it}</span>
+                            <span class="intent-row-example">“{exampleText}”</span>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
+
+      {/* Compact music player floating over the stage */}
+      <MusicMiniPlayer language={language} hidden={musicOpen} />
 
       {/* Bottom-left floating stack: Scene Picker icon right above the emotion pill */}
       <div

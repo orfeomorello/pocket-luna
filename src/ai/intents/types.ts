@@ -22,6 +22,11 @@ export interface IntentExecutionActions {
   setTimeOfDay: (time: StageTimeOfDay) => void
   setWeather: (weather: StageWeatherId) => void
   setAmbientSound: (sound: AmbientSoundId) => void
+  playMusic: () => void
+  pauseMusic: () => void
+  nextMusicTrack: () => void
+  previousMusicTrack: () => void
+  playMusicTrack: (trackId: string) => void
   startFocusTimer: (durationSec: number, label: string) => void
   stopFocusTimer: () => void
   openTicTacToe: () => void

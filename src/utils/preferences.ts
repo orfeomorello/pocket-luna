@@ -14,6 +14,7 @@ export type CharacterEngineType = 'iki' | 'livliv'
 export type LlmDtype = 'q2f16' | 'q4f16' | 'q4'
 export type PreferredDevice = 'auto' | 'webgpu' | 'wasm'
 export type BackgroundMemoryMode = 'sleep-immediate' | 'sleep-60s' | 'sleep-3m' | 'keep-alive'
+export type MusicRepeatMode = 'off' | 'one' | 'all'
 
 export const DEFAULT_MODEL_ID = 'onnx-community/gemma-4-E2B-it-ONNX'
 export const MOBILE_LIGHT_MODEL_ID = 'onnx-community/gemma-4-E2B-it-qat-mobile-ONNX'
@@ -60,6 +61,10 @@ export interface UserPreferences {
   stageTimeOfDay: StageTimeOfDay
   stageWeather: StageWeatherId
   ambientSound: AmbientSoundId
+  musicEnabled: boolean
+  musicVolume: number
+  musicRepeat: MusicRepeatMode
+  musicShuffle: boolean
   bondPoints: number
   llmModelId: string
   llmDtype: LlmDtype
@@ -98,6 +103,10 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   stageTimeOfDay: 'auto',
   stageWeather: 'clear',
   ambientSound: 'off',
+  musicEnabled: false,
+  musicVolume: 0.45,
+  musicRepeat: 'all',
+  musicShuffle: false,
   bondPoints: 0,
   llmModelId: DEFAULT_MODEL_ID,
   llmDtype: 'q4f16',

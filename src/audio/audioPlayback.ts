@@ -1,3 +1,5 @@
+import { getAudioBus } from './audioBus'
+
 export interface PlaybackState {
   activeMessageId: string | null
   isPlaying: boolean
@@ -20,6 +22,7 @@ export class AudioPlaybackManager {
   private pauseOffset = 0
   private rafId = 0
   private volume = 0.9
+  private ducking = false
 
   private listeners = new Set<PlaybackListener>()
   private mouthListeners = new Set<MouthOpenListener>()
@@ -27,13 +30,14 @@ export class AudioPlaybackManager {
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
-      this.ctx = new AudioContext()
-      this.gainNode = this.ctx.createGain()
+      const ctx = getAudioBus().context
+      this.ctx = ctx
+      this.gainNode = ctx.createGain()
       this.gainNode.gain.value = this.volume
-      this.analyser = this.ctx.createAnalyser()
+      this.analyser = ctx.createAnalyser()
       this.analyser.fftSize = 256
       this.gainNode.connect(this.analyser)
-      this.analyser.connect(this.ctx.destination)
+      this.analyser.connect(getAudioBus().bus('tts'))
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume()
@@ -43,8 +47,8 @@ export class AudioPlaybackManager {
 
   setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol))
-    if (this.gainNode) {
-      this.gainNode.gain.value = this.volume
+    if (this.gainNode && this.ctx) {
+      this.gainNode.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.05)
     }
   }
 
@@ -156,6 +160,7 @@ export class AudioPlaybackManager {
     this.pauseOffset = offset
     this.startedAt = this.ctx.currentTime
     this.isPlaying = true
+    this.setDucking(true)
 
     source.onended = () => {
       if (this.source === source) {
@@ -163,6 +168,7 @@ export class AudioPlaybackManager {
         this.pauseOffset = 0
         this.source = null
         cancelAnimationFrame(this.rafId)
+        this.setDucking(false)
         this.emitMouth(0)
         this.emitState()
       }
@@ -172,6 +178,17 @@ export class AudioPlaybackManager {
     source.start(0, offset)
     this.emitState()
     this.tick()
+  }
+
+  /** Lowers the background music while Luna is talking. */
+  private setDucking(active: boolean): void {
+    if (this.ducking === active) return
+    this.ducking = active
+    if (active) {
+      getAudioBus().duck('blob')
+    } else {
+      getAudioBus().unduck('blob')
+    }
   }
 
   private stopSourceOnly(): void {
@@ -187,6 +204,7 @@ export class AudioPlaybackManager {
       }
       old.disconnect()
     }
+    this.setDucking(false)
   }
 
   private tick = (): void => {
