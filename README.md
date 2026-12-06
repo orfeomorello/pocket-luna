@@ -42,6 +42,22 @@ A **100% offline, mobile-first, privacy-first** web app to chat with an animated
   - **Voice output**: local `WebSpeechTtsEngine` with automatic best system voice selection (Neural/Natural/Online for IT/EN/JA) rendered in WhatsApp/Telegram-style `AudioBubble`s with collapsible transcripts.
 - **Music Pack (`src/audio/musicPlayer.ts`, `src/audio/audioBus.ts`)**: optional **Ogg Opus** background music (AI-generated with Treblo — see [Music Credits](#music-credits)). One track ships inside the app shell (`public/music/tears-in-the-rain.opus`, precached by the service worker, always available offline); the other four are downloaded **on demand** into the Cache API and served from the same host under `/music/optional/`. Streaming player (no full-file decode, flat memory on mobile) with **crossfade**, shuffle, repeat, volume, a compact mini-player over the stage, voice intents (`"metti della musica"`, `"prossima canzone"`, `"metti Tears in the Rain"`) and a music section in Settings. Ambient sound, music and Luna's voice all run on a **single shared Web Audio bus**, so the music is **automatically ducked** whenever she speaks and the whole graph is suspended when the tab is hidden.
 
+## External API Mode (OpenAI, Ollama & LM Studio)
+By default Pocket Luna runs **100% locally in your browser** using Gemma 4 ONNX, with zero external calls. If you prefer to offload inference to a larger model or free device RAM, open **Settings → Model** and switch to **External API**:
+
+- **Supported providers**: any OpenAI-compatible endpoint (`/v1/chat/completions` + `/v1/models`), with built-in presets for **Ollama** (local), **LM Studio** (local), **OpenAI** (cloud, paid API key), and **Custom**.
+- **Built-in connection test**: tap **Test connection** to verify reachability, measure latency, and auto-populate the model picker from `/v1/models`.
+- **Zero server prompt setup**: Pocket Luna automatically sends the active character's system prompt, Memory Bank, rolling summary, and emotion directives on every turn — personality, 2.5D expressions, selfies, and mini-games work the same as in offline mode.
+- **Privacy & compatibility**: API keys are stored in a dedicated `localStorage` slot on your device and are **never exported** in JSON backups. Image attachments and voice message recording are disabled while in API mode.
+
+### Connecting from your phone to LM Studio / Ollama on your PC (LAN)
+1. **Find your PC's real LAN IP** (same Wi-Fi network as your phone): run `ipconfig` on Windows (or `ip a` / `ifconfig` on Linux/macOS) and copy the **IPv4 Address** of your active Wi-Fi or Ethernet adapter (e.g. `192.168.1.29` — skip virtual adapters like VirtualBox `192.168.56.1`).
+2. **Enable LAN & CORS on the server**:
+   - **LM Studio**: open the **Developer** tab → **Server Settings**, enable **Serve on Local Network** and **Enable CORS**, then start the server (allow its port, e.g. `1234` or `8080`, in Windows Firewall for Private networks).
+   - **Ollama**: start Ollama with `OLLAMA_HOST=0.0.0.0` and `OLLAMA_ORIGINS=*`.
+3. **Allow Local Network Access in the mobile browser**: on Chrome/Android, grant the **"Use nearby devices" / Local Network Access** permission (*"Usa dispositivi nelle vicinanze"*) for the site so the browser is allowed to reach your PC on the local network.
+4. Enter `http://<PC-LAN-IP>:<PORT>/v1` in **Settings → Model**, tap **Test connection**, pick your model, and tap **Apply & use API**.
+
 ## Adding a Custom `.iki` Character
 1. Open the **Character** panel (tap the character name in the top-left corner).
 2. Use **Load `.iki` file** to import a `@ikijs/format`-compliant model, or **Create character from image (Auto-Rig)** to generate an animated `.iki` from a local PNG/JPG/WebP.

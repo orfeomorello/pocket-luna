@@ -1426,6 +1426,7 @@ select:focus-visible {
   justify-content: space-between;
   padding: 14px 18px;
   border-bottom: 1px solid var(--border-soft);
+  flex-shrink: 0;
 }
 
 .modal-header h2 {
@@ -1439,6 +1440,8 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  flex: 1;
+  min-height: 0;
 }
 
 .tabs-row {
@@ -1447,7 +1450,9 @@ select:focus-visible {
   padding: 8px 18px 0;
   border-bottom: 1px solid var(--border-soft);
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
+  flex-shrink: 0;
 }
 
 .tabs-row::-webkit-scrollbar {
