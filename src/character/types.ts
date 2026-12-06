@@ -37,6 +37,8 @@ export interface CharacterAdapter {
   setContextLostHandler?(handler: ((lost: boolean) => void) | null): void
   setEmotionChangeHandler?(handler: ((emotion: EmotionId) => void) | null): void
   captureCharacterFrame?(emotion: EmotionId): HTMLCanvasElement | null
+  /** Async capture supporting OffscreenCanvas render workers (returns an ImageBitmap or canvas). */
+  captureCharacterFrameAsync?(emotion: EmotionId): Promise<HTMLCanvasElement | ImageBitmap | null>
   interactAt?(zone: TouchZone): { emotion: EmotionId; reaction: string }
   poke(): EmotionId
   resize(width: number, height: number): void

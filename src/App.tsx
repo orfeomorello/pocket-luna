@@ -321,10 +321,11 @@ export function App() {
       activeBgTasksRef.current += 1
       setIsBgAiBusy(true)
       try {
-        if (constrainedDevice && (activeDevice === 'webgpu' || willUseWebGpu)) {
-          characterAdapter.setPerformanceMode?.('suspended', { targetFps: 0, autonomousIdle: false })
-        } else if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
-          characterAdapter.setPerformanceMode?.('eco', { targetFps: 18, autonomousIdle: false })
+        if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
+          characterAdapter.setPerformanceMode?.('eco', {
+            targetFps: constrainedDevice ? 15 : 18,
+            autonomousIdle: false,
+          })
         }
         await task()
       } finally {
@@ -1564,17 +1565,14 @@ export function App() {
       streamingChannelRef.current!.set('')
       activeRequestIdRef.current = 'active'
 
-      // On mobile WebGPU, suspend WebGL2 (0 FPS) in a calm thinking pose so WebGL2 never contends with ONNX compute;
-      // on desktop/WASM keep gentle 18 FPS eco animation alive.
+      // With lightweight non-MSAA DPR-capped WebGL2 (OffscreenCanvas worker), keep Luna smoothly alive
+      // at 15–18 FPS with her thinking expression during inference — never frozen!
       setEmotion('thinking')
-      if (constrainedDevice && (activeDevice === 'webgpu' || willUseWebGpu)) {
-        characterAdapter.setPerformanceMode?.('suspended', {
-          targetFps: 0,
+      if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
+        characterAdapter.setPerformanceMode?.('eco', {
+          targetFps: constrainedDevice ? 15 : 18,
           autonomousIdle: false,
-          holdExpression: 'thinking',
         })
-      } else if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
-        characterAdapter.setPerformanceMode?.('eco', { targetFps: 18, autonomousIdle: false })
         characterAdapter.playExpression('thinking')
       }
 
@@ -1786,12 +1784,9 @@ export function App() {
         streamingChannelRef.current!.set('')
         setGenerationPhase('idle')
         setEmotion(replyEmotion)
-
-        // Brief WebGPU queue drain before waking full character animations, snapping any selfie & applying the emotion
-        await new Promise<void>((resolve) => {
-          window.setTimeout(resolve, GPU_COOLDOWN_AFTER_GEN_MS)
-        })
         setIsGenerating(false)
+        // Non-blocking cooldown only defers particles/CSS effects (0 ms delay for reply & expression!)
+        triggerGpuCooldown(GPU_COOLDOWN_AFTER_GEN_MS)
         characterAdapter.setPerformanceMode?.(constrainedDevice ? 'eco' : 'full', {
           targetFps: constrainedDevice ? 30 : 60,
           autonomousIdle: true,
@@ -2030,15 +2025,11 @@ export function App() {
         setIsGenerating(true)
         streamingChannelRef.current!.set('')
         setEmotion('thinking')
-        if (constrainedDevice && (activeDevice === 'webgpu' || willUseWebGpu)) {
-          characterAdapter.setPerformanceMode?.('suspended', {
-            targetFps: 0,
+        if (needsGpuYield) {
+          characterAdapter.setPerformanceMode?.('eco', {
+            targetFps: constrainedDevice ? 15 : 18,
             autonomousIdle: false,
-            holdExpression: 'thinking',
           })
-          suspendedForAsr = true
-        } else if (needsGpuYield) {
-          characterAdapter.setPerformanceMode?.('eco', { targetFps: 18, autonomousIdle: false })
           characterAdapter.playExpression('thinking')
           suspendedForAsr = true
         }

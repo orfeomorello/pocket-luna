@@ -608,8 +608,9 @@ export const CharacterCanvas = memo(function CharacterCanvas({
         />
       )}
 
-      {/* Layer 2b: WebGL2 2.5D character */}
+      {/* Layer 2b: WebGL2 2.5D character (keyed by character so OffscreenCanvas transfers cleanly on switch) */}
       <canvas
+        key={`${characterId ?? 'default'}-${modelJson.length}`}
         ref={canvasRef}
         class={`stage-character-canvas${showPortraitFallback ? ' obscured' : ''}`}
       />

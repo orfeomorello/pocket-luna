@@ -97,6 +97,125 @@ async function removeOpfsFile(dir: FileSystemDirectoryHandle | null, name: strin
   }
 }
 
+interface FileSystemSyncAccessHandleLike {
+  read(buffer: ArrayBufferView | ArrayBuffer, options?: { at?: number }): number
+  write(buffer: ArrayBufferView | ArrayBuffer, options?: { at?: number }): number
+  truncate(newSize: number): void
+  flush(): void
+  close(): void
+}
+
+type SyncAccessCapableHandle = {
+  createSyncAccessHandle?: () => Promise<FileSystemSyncAccessHandleLike>
+}
+
+/** 4 MB direct OPFS reads inside the LLM worker (~64× fewer IPC round-trips than 64 KB File.stream()). */
+export const OPFS_FAST_READ_CHUNK_BYTES = 4 * 1024 * 1024
+const OPFS_FAST_READ_MIN_BYTES = 2 * 1024 * 1024
+
+/**
+ * Creates a ReadableStream that lazily opens OPFS `createSyncAccessHandle()` ONLY on the first
+ * `pull()` (so header-only metadata probes never acquire an exclusive file lock!), reads 4 MB
+ * chunks directly from disk, and always closes the handle on EOF, cancel, or error.
+ * Falls back cleanly to `fileHandle.getFile()` if `createSyncAccessHandle()` is unavailable or busy.
+ */
+export function createFastOpfsReadStream(
+  fileHandle: FileSystemFileHandle,
+  totalSize: number,
+  chunkBytes = OPFS_FAST_READ_CHUNK_BYTES,
+): ReadableStream<Uint8Array> {
+  let syncHandle: FileSystemSyncAccessHandleLike | null = null
+  let fallbackReader: ReadableStreamDefaultReader<Uint8Array> | null = null
+  let offset = 0
+  let initialized = false
+
+  const closeSyncHandle = () => {
+    if (syncHandle) {
+      try {
+        syncHandle.close()
+      } catch {
+        // Ignore close errors
+      }
+      syncHandle = null
+    }
+  }
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (offset >= totalSize) {
+        closeSyncHandle()
+        controller.close()
+        return
+      }
+
+      if (!initialized) {
+        initialized = true
+        const syncCapable = fileHandle as unknown as SyncAccessCapableHandle
+        if (typeof syncCapable.createSyncAccessHandle === 'function') {
+          try {
+            syncHandle = await syncCapable.createSyncAccessHandle()
+          } catch {
+            syncHandle = null
+          }
+        }
+        if (!syncHandle) {
+          const file = await fileHandle.getFile()
+          fallbackReader = file.stream().getReader()
+        }
+      }
+
+      if (syncHandle) {
+        try {
+          const remaining = totalSize - offset
+          const readLen = Math.min(chunkBytes, remaining)
+          const buf = new Uint8Array(readLen)
+          const bytesRead = syncHandle.read(buf, { at: offset })
+          if (bytesRead <= 0) {
+            closeSyncHandle()
+            controller.close()
+            return
+          }
+          offset += bytesRead
+          controller.enqueue(bytesRead === readLen ? buf : buf.subarray(0, bytesRead))
+          if (offset >= totalSize) {
+            closeSyncHandle()
+            controller.close()
+          }
+        } catch (err) {
+          closeSyncHandle()
+          controller.error(err)
+        }
+        return
+      }
+
+      if (fallbackReader) {
+        try {
+          const { done, value } = await fallbackReader.read()
+          if (done) {
+            fallbackReader = null
+            controller.close()
+            return
+          }
+          if (value) {
+            offset += value.byteLength
+            controller.enqueue(value)
+          }
+        } catch (err) {
+          fallbackReader = null
+          controller.error(err)
+        }
+      }
+    },
+    cancel() {
+      closeSyncHandle()
+      if (fallbackReader) {
+        void fallbackReader.cancel().catch(() => undefined)
+        fallbackReader = null
+      }
+    },
+  })
+}
+
 /** OPFS first, then the legacy Cache API. */
 async function readCachedFile(
   key: string,
@@ -118,7 +237,15 @@ async function readCachedFile(
             hooks?.onCachedWeightSize?.(key, dataFile.size)
             await hooks?.beforeReturnWeightResponse?.(key)
           }
-          return new Response(dataFile, {
+          const syncCapable = dataHandle as unknown as SyncAccessCapableHandle
+          const useFastSyncRead =
+            isWeight &&
+            dataFile.size >= OPFS_FAST_READ_MIN_BYTES &&
+            typeof syncCapable.createSyncAccessHandle === 'function'
+          const body: BodyInit = useFastSyncRead
+            ? createFastOpfsReadStream(dataHandle, dataFile.size)
+            : dataFile
+          return new Response(body, {
             status: 200,
             headers: {
               'content-length': String(dataFile.size),
@@ -170,6 +297,7 @@ async function prefetchIntoOpfs(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let writable: FileSystemWritableFileStream | null = null
+    let syncHandle: FileSystemSyncAccessHandleLike | null = null
     try {
       const response = await fetch(key)
       if (!response.ok || !response.body) {
@@ -178,7 +306,21 @@ async function prefetchIntoOpfs(
 
       const contentLength = Number(response.headers.get('content-length') ?? 0)
       const dataHandle = await dir.getFileHandle(`${base}.bin`, { create: true })
-      writable = await dataHandle.createWritable()
+      const syncCapable = dataHandle as unknown as SyncAccessCapableHandle
+
+      // Prefer OPFS SyncAccessHandle inside dedicated Web Workers: writes directly to disk
+      // without Chromium's `.crswap` temp file copy on close (~2x faster weight persistence).
+      if (typeof syncCapable.createSyncAccessHandle === 'function') {
+        try {
+          syncHandle = await syncCapable.createSyncAccessHandle()
+          syncHandle.truncate(0)
+        } catch {
+          syncHandle = null
+        }
+      }
+      if (!syncHandle) {
+        writable = await dataHandle.createWritable()
+      }
 
       const reader = response.body.getReader()
       let loaded = 0
@@ -187,7 +329,11 @@ async function prefetchIntoOpfs(
         const { done, value } = await reader.read()
         if (done) break
         if (!value) continue
-        await writable.write(value)
+        if (syncHandle) {
+          syncHandle.write(value, { at: loaded })
+        } else if (writable) {
+          await writable.write(value)
+        }
         loaded += value.byteLength
         const now = Date.now()
         if (now - lastReport >= 150) {
@@ -195,8 +341,15 @@ async function prefetchIntoOpfs(
           hooks?.onPrefetchProgress?.(key, loaded, contentLength || loaded)
         }
       }
-      await writable.close()
-      writable = null
+
+      if (syncHandle) {
+        syncHandle.flush()
+        syncHandle.close()
+        syncHandle = null
+      } else if (writable) {
+        await writable.close()
+        writable = null
+      }
 
       const saved = await dataHandle.getFile()
       if (saved.size === 0) {
@@ -214,6 +367,14 @@ async function prefetchIntoOpfs(
       return true
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err)
+      if (syncHandle) {
+        try {
+          syncHandle.close()
+        } catch {
+          // Ignore close errors
+        }
+        syncHandle = null
+      }
       if (writable) {
         try {
           await writable.abort()

@@ -117,16 +117,17 @@ describe('evaluateGpuGovernor', () => {
     expect(mobileIdle.softenVisualEffects).toBe(false)
   })
 
-  it('suspends WebGL2 on mobile WebGPU generation and drops to 15 FPS eco while typing on mobile', () => {
+  it('keeps Luna smoothly alive at lightweight eco FPS on mobile during WebGPU generation and typing (never frozen)', () => {
     const mobileGen = evaluateGpuGovernor({
       ...BASE_IDLE,
       constrainedDevice: true,
       isGenerating: true,
       activeDevice: 'webgpu',
     })
-    expect(mobileGen.mode).toBe('suspended')
-    expect(mobileGen.targetFps).toBe(0)
+    expect(mobileGen.mode).toBe('eco')
+    expect(mobileGen.targetFps).toBe(15)
     expect(mobileGen.softenVisualEffects).toBe(true)
+    expect(mobileGen.particlesEnabled).toBe(false)
 
     const mobileTyping = evaluateGpuGovernor({
       ...BASE_IDLE,
@@ -135,7 +136,7 @@ describe('evaluateGpuGovernor', () => {
     })
     expect(mobileTyping.mode).toBe('eco')
     expect(mobileTyping.reason).toBe('user_typing')
-    expect(mobileTyping.targetFps).toBe(15)
+    expect(mobileTyping.targetFps).toBe(18)
     expect(mobileTyping.particlesEnabled).toBe(false)
     expect(mobileTyping.softenVisualEffects).toBe(true)
   })

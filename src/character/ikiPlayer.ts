@@ -4,11 +4,24 @@ import type { EmotionId } from '../ai/responseNormalizer'
 import type { StagePerformanceMode } from '../utils/gpuGovernor'
 import { isMobileDevice } from '../utils/storage'
 import type {
+  CharacterWorkerInbound,
+  CharacterWorkerOutbound,
+} from '../worker/character.worker'
+import type {
   CharacterActivityState,
   CharacterAdapter,
   CharacterPerformanceOptions,
   TouchZone,
 } from './types'
+import {
+  computeCappedCanvasSize,
+  createIkiCanvasProxy,
+  precreateLightweightWebGl2,
+  type BackingPixelSize,
+} from './webglConfig'
+
+/** Tracks canvases whose control has already been transferred to an OffscreenCanvas worker. */
+const transferredCanvases = new WeakSet<HTMLCanvasElement>()
 
 const POKE_EMOTIONS: EmotionId[] = ['shy', 'surprised', 'wink', 'smile', 'puffed', 'laugh']
 const HEADPAT_EMOTIONS: EmotionId[] = ['smitten', 'smile', 'laugh']
@@ -81,6 +94,15 @@ async function rasterizeSvgTextures(model: IkiModel): Promise<IkiModel> {
 export class IkiCharacterAdapter implements CharacterAdapter {
   readonly engine = 'iki' as const
   private canvas: HTMLCanvasElement | null = null
+  private worker: Worker | null = null
+  private usingWorker = false
+  private pendingWorkerLoads = new Map<
+    string,
+    { resolve: (res: { failedTextures: number[] }) => void; reject: (err: Error) => void }
+  >()
+  private pendingWorkerCaptures = new Map<string, (bitmap: ImageBitmap | null) => void>()
+  private lastCssSize: { width: number; height: number } = { width: 400, height: 400 }
+  private pixelSize: BackingPixelSize = { width: 400, height: 400 }
   private player: IkiPlayer | null = null
   private motion: IkiMotion | null = null
   private model: IkiModel | null = null
@@ -124,10 +146,129 @@ export class IkiCharacterAdapter implements CharacterAdapter {
     this.onEmotionChange = handler
   }
 
+  private createMainThreadPlayer(targetCanvas: HTMLCanvasElement): IkiPlayer {
+    precreateLightweightWebGl2(targetCanvas)
+    const proxy = createIkiCanvasProxy(targetCanvas, () => this.pixelSize)
+    return new IkiPlayer(proxy)
+  }
+
+  private postToWorker(msg: CharacterWorkerInbound, transfer?: Transferable[]): void {
+    if (!this.worker) return
+    if (transfer && transfer.length > 0) {
+      this.worker.postMessage(msg, transfer)
+    } else {
+      this.worker.postMessage(msg)
+    }
+  }
+
+  private teardownWorker(): void {
+    if (this.worker) {
+      try {
+        this.worker.postMessage({ type: 'destroy' } satisfies CharacterWorkerInbound)
+        this.worker.terminate()
+      } catch {
+        // Ignore worker termination errors
+      }
+      this.worker = null
+    }
+    this.usingWorker = false
+    for (const [, pending] of this.pendingWorkerLoads) {
+      pending.resolve({ failedTextures: [] })
+    }
+    this.pendingWorkerLoads.clear()
+    for (const [, resolve] of this.pendingWorkerCaptures) {
+      resolve(null)
+    }
+    this.pendingWorkerCaptures.clear()
+  }
+
   async mount(canvas: HTMLCanvasElement): Promise<void> {
     this.detachContextListeners()
+    this.teardownWorker()
     this.canvas = canvas
     this.contextLost = false
+
+    const rectW = canvas.clientWidth || this.lastCssSize.width || 400
+    const rectH = canvas.clientHeight || this.lastCssSize.height || 400
+    this.lastCssSize = { width: rectW, height: rectH }
+    const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1
+    const mobile = isMobileDevice()
+    this.pixelSize = computeCappedCanvasSize(rectW, rectH, dpr, mobile)
+
+    // Prefer dedicated OffscreenCanvas WebGL2 Worker so Luna's breathing, blinking & expressions
+    // run on an independent thread and never drop frames during UI layout, typing, or IndexedDB I/O.
+    const canTransferOffscreen =
+      typeof Worker !== 'undefined' &&
+      typeof canvas.transferControlToOffscreen === 'function' &&
+      !transferredCanvases.has(canvas)
+
+    if (canTransferOffscreen) {
+      try {
+        const offscreen = canvas.transferControlToOffscreen()
+        transferredCanvases.add(canvas)
+        const worker = new Worker(new URL('../worker/character.worker.ts', import.meta.url), {
+          type: 'module',
+        })
+        worker.onmessage = (event: MessageEvent<CharacterWorkerOutbound>) => {
+          const msg = event.data
+          if (msg.type === 'loaded') {
+            const req = this.pendingWorkerLoads.get(msg.requestId)
+            if (req) {
+              this.pendingWorkerLoads.delete(msg.requestId)
+              req.resolve({ failedTextures: msg.failedTextures })
+            }
+          } else if (msg.type === 'context_lost') {
+            this.contextLost = msg.lost
+            this.onContextLostChange?.(msg.lost)
+          } else if (msg.type === 'emotion_change') {
+            this.currentEmotion = msg.emotion
+            this.onEmotionChange?.(msg.emotion)
+          } else if (msg.type === 'captured_frame') {
+            const resolve = this.pendingWorkerCaptures.get(msg.requestId)
+            if (resolve) {
+              this.pendingWorkerCaptures.delete(msg.requestId)
+              resolve(msg.bitmap)
+            } else {
+              msg.bitmap?.close()
+            }
+          } else if (msg.type === 'error' && msg.requestId) {
+            const req = this.pendingWorkerLoads.get(msg.requestId)
+            if (req) {
+              this.pendingWorkerLoads.delete(msg.requestId)
+              req.reject(new Error(msg.message))
+            }
+          }
+        }
+        worker.onerror = () => {
+          for (const [, pending] of this.pendingWorkerLoads) {
+            pending.resolve({ failedTextures: [] })
+          }
+          this.pendingWorkerLoads.clear()
+          for (const [, resolve] of this.pendingWorkerCaptures) {
+            resolve(null)
+          }
+          this.pendingWorkerCaptures.clear()
+        }
+        this.worker = worker
+        this.usingWorker = true
+        this.useFallback2D = false
+        this.postToWorker(
+          {
+            type: 'init',
+            canvas: offscreen,
+            width: rectW,
+            height: rectH,
+            dpr,
+            isMobile: mobile,
+          },
+          [offscreen],
+        )
+        return
+      } catch {
+        // Fall through to lightweight main-thread WebGL2 if OffscreenCanvas transfer fails
+        this.teardownWorker()
+      }
+    }
 
     this.handleContextLostBound = (e: Event) => {
       e.preventDefault()
@@ -151,7 +292,7 @@ export class IkiCharacterAdapter implements CharacterAdapter {
       }
       this.motion = null
       try {
-        this.player = new IkiPlayer(targetCanvas)
+        this.player = this.createMainThreadPlayer(targetCanvas)
         this.useFallback2D = false
       } catch {
         this.player = null
@@ -167,7 +308,9 @@ export class IkiCharacterAdapter implements CharacterAdapter {
     canvas.addEventListener('webglcontextrestored', this.handleContextRestoredBound, false)
 
     try {
-      this.player = new IkiPlayer(canvas)
+      canvas.width = this.pixelSize.width
+      canvas.height = this.pixelSize.height
+      this.player = this.createMainThreadPlayer(canvas)
       this.useFallback2D = false
     } catch {
       // Graceful fallback if WebGL2 is unavailable
@@ -178,6 +321,21 @@ export class IkiCharacterAdapter implements CharacterAdapter {
 
   async loadModel(modelJson: string): Promise<{ failedTextures: number[] }> {
     this.lastModelJson = modelJson
+
+    if (this.usingWorker && this.worker) {
+      let jsonForWorker = modelJson
+      if (modelJson.includes('data:image/svg+xml')) {
+        const parsedSvg = loadIkiModel(modelJson)
+        const rasterized = await rasterizeSvgTextures(parsedSvg)
+        jsonForWorker = JSON.stringify(rasterized)
+      }
+      const requestId = crypto.randomUUID()
+      return new Promise<{ failedTextures: number[] }>((resolve, reject) => {
+        this.pendingWorkerLoads.set(requestId, { resolve, reject })
+        this.postToWorker({ type: 'load_model', requestId, modelJson: jsonForWorker })
+      })
+    }
+
     const parsed = loadIkiModel(modelJson)
     this.model = parsed
 
@@ -242,6 +400,11 @@ export class IkiCharacterAdapter implements CharacterAdapter {
       this.autonomousIdleEnabled = mode === 'full'
     }
 
+    if (this.usingWorker) {
+      this.postToWorker({ type: 'performance_mode', mode, opts })
+      return
+    }
+
     if (mode === 'suspended') {
       this.stopLoops()
       if (opts?.holdExpression && !this.contextLost) {
@@ -279,6 +442,11 @@ export class IkiCharacterAdapter implements CharacterAdapter {
     this.drowsyActive = false
     this.lastInteractionMs = performance.now()
 
+    if (this.usingWorker) {
+      this.postToWorker({ type: 'play_expression', emotion })
+      return
+    }
+
     // While WebGPU owns the GPU, defer the animated reaction until resume
     if (this.performanceMode === 'suspended') {
       this.pendingResumeEmotion = emotion
@@ -302,6 +470,11 @@ export class IkiCharacterAdapter implements CharacterAdapter {
     const prev = this.activity
     this.activity = state
     const now = performance.now()
+
+    if (this.usingWorker) {
+      this.postToWorker({ type: 'activity_state', state })
+      return
+    }
 
     if (state !== 'idle') {
       this.wakeUpIfDrowsy(now)
@@ -344,6 +517,10 @@ export class IkiCharacterAdapter implements CharacterAdapter {
 
   setTypingCue(progressX: number): void {
     if (this.performanceMode === 'suspended') return
+    if (this.usingWorker) {
+      this.postToWorker({ type: 'typing_cue', progressX })
+      return
+    }
     const now = performance.now()
     this.lastInteractionMs = now
     this.lastTypingCueMs = now
@@ -372,12 +549,22 @@ export class IkiCharacterAdapter implements CharacterAdapter {
       reaction = '✦'
     }
 
+    if (this.usingWorker) {
+      this.currentEmotion = emotion
+      this.postToWorker({ type: 'interact_at', zone, emotion })
+      return { emotion, reaction }
+    }
+
     this.playExpression(emotion)
     return { emotion, reaction }
   }
 
   setMouthOpen(value: number): void {
     this.mouthOpen = clamp(value, 0, 1)
+    if (this.usingWorker) {
+      this.postToWorker({ type: 'mouth_open', value: this.mouthOpen })
+      return
+    }
     if (this.player && this.performanceMode !== 'suspended' && this.mouthOpen > 0.01) {
       this.player.setParameter(StandardParameter.MouthOpen, this.mouthOpen)
     }
@@ -385,6 +572,10 @@ export class IkiCharacterAdapter implements CharacterAdapter {
 
   setGazeTarget(x: number, y: number): void {
     if (this.performanceMode === 'suspended') return
+    if (this.usingWorker) {
+      this.postToWorker({ type: 'gaze_target', x, y })
+      return
+    }
     const now = performance.now()
     this.userPointerActive = true
     this.lastInteractionMs = now
@@ -395,6 +586,10 @@ export class IkiCharacterAdapter implements CharacterAdapter {
   clearGazeTarget(): void {
     this.userPointerActive = false
     if (this.performanceMode === 'suspended') return
+    if (this.usingWorker) {
+      this.postToWorker({ type: 'clear_gaze' })
+      return
+    }
     if (this.activity === 'typing') {
       this.motion?.setGazeTarget(this.typingGazeX, -0.45)
     } else {
@@ -409,6 +604,14 @@ export class IkiCharacterAdapter implements CharacterAdapter {
   }
 
   resize(width: number, height: number): void {
+    this.lastCssSize = { width, height }
+    const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1
+    const mobile = isMobileDevice()
+    if (this.usingWorker) {
+      this.pixelSize = computeCappedCanvasSize(width, height, dpr, mobile)
+      this.postToWorker({ type: 'resize', width, height, dpr, isMobile: mobile })
+      return
+    }
     if (!this.canvas) return
     if (this.performanceMode === 'suspended') {
       // Never mutate canvas.width/height while paused (that wipes the unpreserved WebGL front buffer!)
@@ -416,6 +619,26 @@ export class IkiCharacterAdapter implements CharacterAdapter {
       return
     }
     this.applyCanvasSize(width, height)
+  }
+
+  async captureCharacterFrameAsync(
+    emotion: EmotionId,
+  ): Promise<HTMLCanvasElement | ImageBitmap | null> {
+    if (this.usingWorker && this.worker) {
+      const requestId = crypto.randomUUID()
+      return new Promise<ImageBitmap | null>((resolve) => {
+        const timeout = window.setTimeout(() => {
+          this.pendingWorkerCaptures.delete(requestId)
+          resolve(null)
+        }, 2000)
+        this.pendingWorkerCaptures.set(requestId, (bitmap) => {
+          window.clearTimeout(timeout)
+          resolve(bitmap)
+        })
+        this.postToWorker({ type: 'capture_frame', requestId, emotion })
+      })
+    }
+    return this.captureCharacterFrame(emotion)
   }
 
   /**
@@ -514,6 +737,7 @@ export class IkiCharacterAdapter implements CharacterAdapter {
   destroy(): void {
     this.stopLoops()
     this.detachContextListeners()
+    this.teardownWorker()
     this.motion = null
     this.model = null
     this.pendingResize = null
@@ -531,10 +755,10 @@ export class IkiCharacterAdapter implements CharacterAdapter {
 
   private applyCanvasSize(width: number, height: number): void {
     if (!this.canvas) return
-    const maxDpr = isMobileDevice() ? 1.5 : 2
-    const dpr = Math.min(maxDpr, window.devicePixelRatio || 1)
-    this.canvas.width = Math.max(1, Math.floor(width * dpr))
-    this.canvas.height = Math.max(1, Math.floor(height * dpr))
+    const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1
+    this.pixelSize = computeCappedCanvasSize(width, height, dpr, isMobileDevice())
+    this.canvas.width = this.pixelSize.width
+    this.canvas.height = this.pixelSize.height
   }
 
   private detachContextListeners(): void {
@@ -665,9 +889,9 @@ export class IkiCharacterAdapter implements CharacterAdapter {
       return
     }
 
-    // 3. LLM generating (only reached in eco/WASM mode; WebGPU is suspended at 0 FPS)
+    // 3. LLM generating — keep gentle Thinking motion alive even in lightweight eco mode
     if (this.activity === 'thinking') {
-      if (this.performanceMode === 'full' && now >= this.nextThinkingMotionMs) {
+      if (now >= this.nextThinkingMotionMs) {
         this.nextThinkingMotionMs = now + 4400 + Math.random() * 1600
         if (!this.motion.activeMotion()) {
           this.motion.playMotion('Thinking', 0)

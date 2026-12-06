@@ -226,109 +226,118 @@ export async function composeCompanionSelfie(
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
 
-  // 1. Capture live character frame with exact emotion (falls back to static portrait if WebGL not mounted)
-  const capturedCanvas = opts.adapter?.captureCharacterFrame?.(opts.emotion) ?? null
-  let characterSource: HTMLCanvasElement | HTMLImageElement | null = capturedCanvas
-  let sourceIsWebGlStage = Boolean(capturedCanvas)
+  // 1. Capture live character frame with exact emotion (supports OffscreenCanvas worker & main-thread WebGL2)
+  const capturedFrame =
+    (await opts.adapter?.captureCharacterFrameAsync?.(opts.emotion)) ??
+    opts.adapter?.captureCharacterFrame?.(opts.emotion) ??
+    null
+  const capturedBitmap =
+    typeof ImageBitmap !== 'undefined' && capturedFrame instanceof ImageBitmap ? capturedFrame : null
+  let characterSource: HTMLCanvasElement | ImageBitmap | HTMLImageElement | null = capturedFrame
+  let sourceIsWebGlStage = Boolean(capturedFrame)
 
-  if (!characterSource) {
-    const fallbackUrl = resolveFallbackPortraitUrl(opts.characterId, opts.modelJson)
-    if (fallbackUrl) {
-      characterSource = await loadCachedImage(fallbackUrl)
-      sourceIsWebGlStage = false
+  try {
+    if (!characterSource) {
+      const fallbackUrl = resolveFallbackPortraitUrl(opts.characterId, opts.modelJson)
+      if (fallbackUrl) {
+        characterSource = await loadCachedImage(fallbackUrl)
+        sourceIsWebGlStage = false
+      }
     }
-  }
-  if (!characterSource) return null
+    if (!characterSource) return null
 
-  // 2. Load current scene background image if applicable
-  const bgImg = opts.scene === 'neutral' ? null : await loadCachedImage(`/scenes/${opts.scene}.webp`)
+    // 2. Load current scene background image if applicable
+    const bgImg = opts.scene === 'neutral' ? null : await loadCachedImage(`/scenes/${opts.scene}.webp`)
 
-  // Natural slight handheld smartphone angle (±1.4 deg)
-  const rollDeg = (Math.random() < 0.5 ? -1 : 1) * (0.6 + Math.random() * 1.1)
-  const cameraRollRad = (rollDeg * Math.PI) / 180
+    // Natural slight handheld smartphone angle (±1.4 deg)
+    const rollDeg = (Math.random() < 0.5 ? -1 : 1) * (0.6 + Math.random() * 1.1)
+    const cameraRollRad = (rollDeg * Math.PI) / 180
 
-  // Layer 0: Bokeh scene backdrop + time-of-day grade
-  drawBackdrop(ctx, bgImg, opts.scene, opts.timeOfDay, cameraRollRad)
+    // Layer 0: Bokeh scene backdrop + time-of-day grade
+    drawBackdrop(ctx, bgImg, opts.scene, opts.timeOfDay, cameraRollRad)
 
-  // Layer 1: Emotion rim aura behind character
-  ctx.save()
-  const aura = ctx.createRadialGradient(
-    SELFIE_W * 0.5,
-    SELFIE_H * 0.46,
-    24,
-    SELFIE_W * 0.5,
-    SELFIE_H * 0.46,
-    SELFIE_W * 0.68,
-  )
-  aura.addColorStop(0, emotionAuraRgba(opts.emotion))
-  aura.addColorStop(1, 'rgba(255, 255, 255, 0)')
-  ctx.fillStyle = aura
-  ctx.fillRect(0, 0, SELFIE_W, SELFIE_H)
-  ctx.restore()
-
-  // Layer 2: Character framed as a natural arm's-length close-up selfie
-  const srcW =
-    characterSource instanceof HTMLCanvasElement
-      ? characterSource.width
-      : characterSource.naturalWidth
-  const srcH =
-    characterSource instanceof HTMLCanvasElement
-      ? characterSource.height
-      : characterSource.naturalHeight
-
-  if (srcW > 0 && srcH > 0) {
-    // Extract exact fitted 768x960 model box inside the WebGL stage canvas (matching IkiPlayer.projectView)
-    let boxX = 0
-    let boxY = 0
-    let boxW = srcW
-    let boxH = srcH
-    if (sourceIsWebGlStage) {
-      const fit = Math.min(srcW / MODEL_CANVAS_W, srcH / MODEL_CANVAS_H)
-      boxW = MODEL_CANVAS_W * fit
-      boxH = MODEL_CANVAS_H * fit
-      boxX = (srcW - boxW) / 2
-      boxY = (srcH - boxH) / 2
-    }
-
-    // Zoom gently onto upper portrait (head + shoulders + upper torso, 1.24x selfie close-up)
-    const cropTop = boxY + boxH * 0.02
-    const cropH = boxH * 0.80
-    const cropW = cropH * (SELFIE_W / SELFIE_H)
-    const cropX = boxX + (boxW - cropW) / 2
-
-    const offsetX = (Math.random() - 0.5) * 22
-    const offsetY = 18 + Math.random() * 14
-
+    // Layer 1: Emotion rim aura behind character
     ctx.save()
-    ctx.translate(SELFIE_W / 2 + offsetX, SELFIE_H / 2 + offsetY)
-    ctx.rotate(cameraRollRad)
-
-    // Soft natural lighting & grounding shadow on the character
-    ctx.shadowColor = opts.timeOfDay === 'night' ? 'rgba(8, 6, 22, 0.45)' : 'rgba(28, 16, 36, 0.24)'
-    ctx.shadowBlur = 26
-    ctx.shadowOffsetY = 10
-
-    if (opts.timeOfDay === 'night') {
-      ctx.filter = 'brightness(0.93) contrast(1.04)'
-    } else if (opts.timeOfDay === 'sunset') {
-      ctx.filter = 'brightness(1.02) saturate(1.06)'
-    }
-
-    const destW = SELFIE_W * 1.04
-    const destH = SELFIE_H * 1.04
-    ctx.drawImage(
-      characterSource,
-      cropX,
-      cropTop,
-      cropW,
-      cropH,
-      -destW / 2,
-      -destH / 2,
-      destW,
-      destH,
+    const aura = ctx.createRadialGradient(
+      SELFIE_W * 0.5,
+      SELFIE_H * 0.46,
+      24,
+      SELFIE_W * 0.5,
+      SELFIE_H * 0.46,
+      SELFIE_W * 0.68,
     )
-    ctx.filter = 'none'
+    aura.addColorStop(0, emotionAuraRgba(opts.emotion))
+    aura.addColorStop(1, 'rgba(255, 255, 255, 0)')
+    ctx.fillStyle = aura
+    ctx.fillRect(0, 0, SELFIE_W, SELFIE_H)
     ctx.restore()
+
+    // Layer 2: Character framed as a natural arm's-length close-up selfie
+    const srcW =
+      characterSource instanceof HTMLImageElement
+        ? characterSource.naturalWidth
+        : characterSource.width
+    const srcH =
+      characterSource instanceof HTMLImageElement
+        ? characterSource.naturalHeight
+        : characterSource.height
+
+    if (srcW > 0 && srcH > 0) {
+      // Extract exact fitted 768x960 model box inside the WebGL stage canvas (matching IkiPlayer.projectView)
+      let boxX = 0
+      let boxY = 0
+      let boxW = srcW
+      let boxH = srcH
+      if (sourceIsWebGlStage) {
+        const fit = Math.min(srcW / MODEL_CANVAS_W, srcH / MODEL_CANVAS_H)
+        boxW = MODEL_CANVAS_W * fit
+        boxH = MODEL_CANVAS_H * fit
+        boxX = (srcW - boxW) / 2
+        boxY = (srcH - boxH) / 2
+      }
+
+      // Zoom gently onto upper portrait (head + shoulders + upper torso, 1.24x selfie close-up)
+      const cropTop = boxY + boxH * 0.02
+      const cropH = boxH * 0.80
+      const cropW = cropH * (SELFIE_W / SELFIE_H)
+      const cropX = boxX + (boxW - cropW) / 2
+
+      const offsetX = (Math.random() - 0.5) * 22
+      const offsetY = 18 + Math.random() * 14
+
+      ctx.save()
+      ctx.translate(SELFIE_W / 2 + offsetX, SELFIE_H / 2 + offsetY)
+      ctx.rotate(cameraRollRad)
+
+      // Soft natural lighting & grounding shadow on the character
+      ctx.shadowColor = opts.timeOfDay === 'night' ? 'rgba(8, 6, 22, 0.45)' : 'rgba(28, 16, 36, 0.24)'
+      ctx.shadowBlur = 26
+      ctx.shadowOffsetY = 10
+
+      if (opts.timeOfDay === 'night') {
+        ctx.filter = 'brightness(0.93) contrast(1.04)'
+      } else if (opts.timeOfDay === 'sunset') {
+        ctx.filter = 'brightness(1.02) saturate(1.06)'
+      }
+
+      const destW = SELFIE_W * 1.04
+      const destH = SELFIE_H * 1.04
+      ctx.drawImage(
+        characterSource,
+        cropX,
+        cropTop,
+        cropW,
+        cropH,
+        -destW / 2,
+        -destH / 2,
+        destW,
+        destH,
+      )
+      ctx.filter = 'none'
+      ctx.restore()
+    }
+  } finally {
+    capturedBitmap?.close()
   }
 
   // Layer 3: Subtle environmental harmonization + lens bokeh + soft camera vignette

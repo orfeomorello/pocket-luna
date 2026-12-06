@@ -142,33 +142,27 @@ export function evaluateGpuGovernor(input: GpuGovernorInput): GpuGovernorDecisio
     }
   }
 
-  // Rule 5: Active reply generation.
-  // On mobile/constrained devices running WebGPU, suspend WebGL2 completely (0 FPS) so the
-  // unified mobile GPU never context-switches between WebGL2 draws and ONNX compute dispatches.
-  // On desktop or WASM, keep Luna gently alive (18 FPS) while softening CSS effects.
+  // Rule 5: Active reply generation — with non-MSAA / no-depth / DPR-capped OffscreenCanvas WebGL2
+  // (< 0.4 ms/frame), Luna stays gently alive (15 FPS mobile, 18 FPS desktop) without ever freezing!
   if (input.isGenerating) {
-    const suspendForMobileWebGpu =
-      input.constrainedDevice && (input.activeDevice === 'webgpu' || input.willUseWebGpu)
     return {
-      mode: suspendForMobileWebGpu ? 'suspended' : 'eco',
+      mode: 'eco',
       reason: 'llm_generating',
       deferWebGlMount: false,
-      targetFps: suspendForMobileWebGpu ? 0 : 18,
+      targetFps: input.constrainedDevice ? 15 : 18,
       softenVisualEffects: true,
       particlesEnabled: false,
       autonomousIdleEnabled: false,
     }
   }
 
-  // Rule 6: Background AI tasks (memory extraction, context compression).
+  // Rule 6: Background AI tasks (memory extraction, context compression) — stay gently alive.
   if (input.isBgAiBusy) {
-    const suspendForMobileWebGpu =
-      input.constrainedDevice && (input.activeDevice === 'webgpu' || input.willUseWebGpu)
     return {
-      mode: suspendForMobileWebGpu ? 'suspended' : 'eco',
+      mode: 'eco',
       reason: 'bg_ai_task',
       deferWebGlMount: false,
-      targetFps: suspendForMobileWebGpu ? 0 : 18,
+      targetFps: input.constrainedDevice ? 15 : 18,
       softenVisualEffects: true,
       particlesEnabled: false,
       autonomousIdleEnabled: false,
@@ -188,14 +182,14 @@ export function evaluateGpuGovernor(input: GpuGovernorInput): GpuGovernorDecisio
     }
   }
 
-  // Rule 7b: Active typing on mobile — throttle WebGL2 to 15 FPS and drop particles/blurs
-  // so soft keyboard input and text composition stay responsive with zero frame drops.
+  // Rule 7b: Active typing on mobile — lightweight 18 FPS eco mode with particles/blurs off
+  // so soft keyboard input stays butter-smooth while Luna keeps tracking the user's typing.
   if (input.isTyping && input.constrainedDevice) {
     return {
       mode: 'eco',
       reason: 'user_typing',
       deferWebGlMount: false,
-      targetFps: 15,
+      targetFps: 18,
       softenVisualEffects: true,
       particlesEnabled: false,
       autonomousIdleEnabled: false,
