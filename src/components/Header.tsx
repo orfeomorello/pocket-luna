@@ -12,6 +12,7 @@ interface HeaderProps {
   showMemoryBadge: boolean
   isAnonymousChat: boolean
   hasWebGPU: boolean
+  runtimeBadgeTitle?: string
   onOpenCharacter: () => void
   onOpenMemory: () => void
   onNewChat: () => void
@@ -28,6 +29,7 @@ export const Header = memo(function Header(props: HeaderProps) {
     showMemoryBadge,
     isAnonymousChat,
     hasWebGPU,
+    runtimeBadgeTitle,
     onOpenCharacter,
     onOpenMemory,
     onNewChat,
@@ -68,7 +70,7 @@ export const Header = memo(function Header(props: HeaderProps) {
         >
           <span>{characterName}</span>
         </button>
-        <span class="status-pill" title={hasWebGPU ? 'WebGPU' : 'WASM'}>
+        <span class="status-pill" title={runtimeBadgeTitle ?? (hasWebGPU ? 'WebGPU' : 'WASM')}>
           <span class={dotClass} aria-hidden="true" />
           <span>{statusLabel}</span>
         </span>

@@ -224,6 +224,8 @@ export interface NormalizedResponse {
 
 function stripLeakedChatMarkers(input: string): string {
   return input
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
     .replace(/<\|im_start\|>[\s\S]*$/i, '')
     .replace(/<\|im_end\|>[\s\S]*$/i, '')
     .replace(/<start_of_turn>[\s\S]*$/i, '')

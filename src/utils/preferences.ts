@@ -13,8 +13,49 @@ export type VoiceReplyMode = 'on-voice' | 'always' | 'off'
 export type CharacterEngineType = 'iki' | 'livliv'
 export type LlmDtype = 'q2f16' | 'q4f16' | 'q4'
 export type PreferredDevice = 'auto' | 'webgpu' | 'wasm'
+export type LlmProvider = 'browser' | 'api'
+export type ApiPreset = 'ollama' | 'lmstudio' | 'openai' | 'custom'
 export type BackgroundMemoryMode = 'sleep-immediate' | 'sleep-60s' | 'sleep-3m' | 'keep-alive'
 export type MusicRepeatMode = 'off' | 'one' | 'all'
+
+export interface ApiPresetSpec {
+  id: ApiPreset
+  baseUrl: string
+  defaultModel: string
+  requiresKey: boolean
+  isLocal: boolean
+}
+
+export const API_PRESETS: Record<ApiPreset, ApiPresetSpec> = {
+  ollama: {
+    id: 'ollama',
+    baseUrl: 'http://localhost:11434/v1',
+    defaultModel: 'gemma3',
+    requiresKey: false,
+    isLocal: true,
+  },
+  lmstudio: {
+    id: 'lmstudio',
+    baseUrl: 'http://localhost:1234/v1',
+    defaultModel: 'local-model',
+    requiresKey: false,
+    isLocal: true,
+  },
+  openai: {
+    id: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    requiresKey: true,
+    isLocal: false,
+  },
+  custom: {
+    id: 'custom',
+    baseUrl: '',
+    defaultModel: '',
+    requiresKey: false,
+    isLocal: false,
+  },
+}
 
 export const DEFAULT_MODEL_ID = 'onnx-community/gemma-4-E2B-it-ONNX'
 export const MOBILE_LIGHT_MODEL_ID = 'onnx-community/gemma-4-E2B-it-qat-mobile-ONNX'
@@ -66,6 +107,10 @@ export interface UserPreferences {
   musicRepeat: MusicRepeatMode
   musicShuffle: boolean
   bondPoints: number
+  llmProvider: LlmProvider
+  apiPreset: ApiPreset
+  apiBaseUrl: string
+  apiModel: string
   llmModelId: string
   llmDtype: LlmDtype
   preferredDevice: PreferredDevice
@@ -109,6 +154,10 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   musicRepeat: 'all',
   musicShuffle: false,
   bondPoints: 0,
+  llmProvider: 'browser',
+  apiPreset: 'ollama',
+  apiBaseUrl: API_PRESETS.ollama.baseUrl,
+  apiModel: API_PRESETS.ollama.defaultModel,
   llmModelId: DEFAULT_MODEL_ID,
   llmDtype: 'q4f16',
   preferredDevice: 'auto',
@@ -130,6 +179,39 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
 }
 
 const STORAGE_KEY = 'offline-ai-companion:prefs:v1'
+const API_KEY_STORAGE_KEY = 'offline-ai-companion:api-key:v1'
+
+export function loadApiKey(): string {
+  try {
+    if (typeof localStorage === 'undefined') return ''
+    return localStorage.getItem(API_KEY_STORAGE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function saveApiKey(apiKey: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const trimmed = apiKey.trim()
+    if (!trimmed) {
+      localStorage.removeItem(API_KEY_STORAGE_KEY)
+    } else {
+      localStorage.setItem(API_KEY_STORAGE_KEY, trimmed)
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearApiKey(): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.removeItem(API_KEY_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function loadPreferences(): UserPreferences {
   const deviceDefaults = getDefaultModelForDevice()

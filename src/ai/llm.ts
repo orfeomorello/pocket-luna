@@ -1,5 +1,9 @@
 import type { Role } from './context/types'
-import type { LlmDtype } from '../utils/preferences'
+import type { LlmDtype, LlmProvider } from '../utils/preferences'
+import {
+  OpenAiCompatibleClient,
+  type OpenAiApiConfig,
+} from './openaiClient'
 import type {
   LlmDevice,
   LlmGenStats,
@@ -8,7 +12,7 @@ import type {
   WorkerImageInput,
 } from '../worker/llm.worker'
 
-export type { LlmGenStats }
+export type { LlmGenStats, OpenAiApiConfig }
 
 export interface LlmDownloadProgress {
   percent: number
@@ -75,6 +79,8 @@ interface PendingRequest<T> {
 
 export class LlmController {
   private worker: Worker | null = null
+  private mode: LlmProvider = 'browser'
+  private apiClient = new OpenAiCompatibleClient()
   private ready = false
   private activeDevice: LlmDevice = 'wasm'
   private loadedModelKey = ''
@@ -136,7 +142,37 @@ export class LlmController {
   }
 
   isReady(): boolean {
+    if (this.mode === 'api') {
+      return this.apiClient.isConfigured()
+    }
     return this.ready
+  }
+
+  getMode(): LlmProvider {
+    return this.mode
+  }
+
+  getApiConfig(): OpenAiApiConfig | null {
+    return this.apiClient.getConfig()
+  }
+
+  /**
+   * Switches this controller to external OpenAI-compatible API mode and immediately
+   * terminates any active ONNX worker so local WebGPU/WASM RAM (~3.5 GB) is freed.
+   */
+  configureApi(config: OpenAiApiConfig): boolean {
+    this.terminate()
+    this.apiClient.abortAll()
+    this.mode = 'api'
+    this.apiClient.configure(config)
+    this.ready = this.apiClient.isConfigured()
+    return this.ready
+  }
+
+  switchToBrowser(): void {
+    this.apiClient.abortAll()
+    this.mode = 'browser'
+    this.ready = Boolean(this.worker && this.loadedModelKey)
   }
 
   getActiveDevice(): LlmDevice {
@@ -149,6 +185,8 @@ export class LlmController {
     device: LlmDevice
     onProgress?: (progress: LlmDownloadProgress) => void
   }): Promise<void> {
+    this.apiClient.abortAll()
+    this.mode = 'browser'
     const key = `${params.modelId}:${params.dtype}:${params.device}`
     if (this.ready && this.loadedModelKey === key) {
       params.onProgress?.({
@@ -206,6 +244,17 @@ export class LlmController {
       onProgress?: (progress: LlmDownloadProgress) => void
     },
   ): Promise<{ text: string; aborted: boolean; requestId: string; stats?: LlmGenStats }> {
+    if (this.mode === 'api') {
+      return this.apiClient.generate(messages, {
+        maxNewTokens: opts?.maxNewTokens,
+        stream: opts?.stream,
+        temperature: opts?.temperature,
+        topP: opts?.topP,
+        enableThinking: opts?.enableThinking,
+        onToken: opts?.onToken,
+      })
+    }
+
     const requestId = crypto.randomUUID()
     const worker = this.ensureWorker()
     this.activeGenerateId = requestId
@@ -268,6 +317,9 @@ export class LlmController {
     audioPcm16k: Float32Array,
     language: 'it' | 'en' | 'ja',
   ): Promise<{ text: string; aborted: boolean }> {
+    if (this.mode === 'api') {
+      throw new Error('Voice message transcription is disabled when using an external API model.')
+    }
     const requestId = crypto.randomUUID()
     const worker = this.ensureWorker()
     this.activeGenerateId = requestId
@@ -298,6 +350,10 @@ export class LlmController {
   }
 
   abortActiveGeneration(): void {
+    if (this.mode === 'api') {
+      this.apiClient.abortActiveGeneration()
+      return
+    }
     if (this.activeGenerateId) {
       this.abortRequest(this.activeGenerateId)
     }
@@ -305,6 +361,9 @@ export class LlmController {
 
   /** Interrupts an in-flight background summarize / extract_facts job so user typing or turns never stall. */
   abortBackgroundTask(): boolean {
+    if (this.mode === 'api') {
+      return this.apiClient.abortBackgroundTask()
+    }
     if (!this.activeBgRequestId) return false
     this.abortRequest(this.activeBgRequestId)
     return true
@@ -317,6 +376,9 @@ export class LlmController {
   }
 
   async summarize(prompt: string, maxNewTokens = 260): Promise<string> {
+    if (this.mode === 'api') {
+      return this.apiClient.summarize(prompt, maxNewTokens)
+    }
     const requestId = crypto.randomUUID()
     const worker = this.ensureWorker()
     this.activeBgRequestId = requestId
@@ -342,6 +404,9 @@ export class LlmController {
   }
 
   async extractFacts(prompt: string, maxNewTokens = 180): Promise<string> {
+    if (this.mode === 'api') {
+      return this.apiClient.extractFacts(prompt, maxNewTokens)
+    }
     const requestId = crypto.randomUUID()
     const worker = this.ensureWorker()
     this.activeBgRequestId = requestId
@@ -371,7 +436,7 @@ export class LlmController {
   }
 
   async countTokens(text: string): Promise<number> {
-    if (!this.ready || !this.worker) {
+    if (this.mode === 'api' || !this.ready || !this.worker) {
       return this.countTokensSync(text)
     }
     const requestId = crypto.randomUUID()
@@ -389,7 +454,7 @@ export class LlmController {
   }
 
   async disposeCache(): Promise<void> {
-    if (!this.worker) return
+    if (this.mode === 'api' || !this.worker) return
     const requestId = crypto.randomUUID()
     await new Promise<void>((resolve, reject) => {
       this.pending.set(requestId, {
@@ -404,6 +469,7 @@ export class LlmController {
   }
 
   async sleep(opts?: { immediate?: boolean }): Promise<void> {
+    if (this.mode === 'api') return
     this.clearOnnxWatchdog()
     this.ready = false
     this.loadedModelKey = ''

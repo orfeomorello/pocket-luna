@@ -186,6 +186,7 @@ export class OnboardingMachine {
       error: null,
       errorDetail: null,
       degradedMode: false,
+      meteredPromptPending: false,
     }
     if (!this.state.completedActs.includes('first-thought')) {
       this.state.completedActs.push('first-thought')

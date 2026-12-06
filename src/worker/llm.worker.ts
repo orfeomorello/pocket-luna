@@ -31,7 +31,7 @@ export interface LlmGenStats {
   tokensPerSec: number
   generatedTokens: number
   kvCacheHit: boolean
-  device: LlmDevice
+  device: LlmDevice | 'api'
 }
 
 export interface WorkerImageInput {

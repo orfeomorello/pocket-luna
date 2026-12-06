@@ -25,6 +25,7 @@ interface InputBarProps {
   degradedMode: boolean
   isSleeping?: boolean
   isGenerating: boolean
+  imagesAvailable?: boolean
   micAvailable: boolean
   language: Language
   onSend: (text: string) => void
@@ -45,6 +46,7 @@ export const InputBar = memo(function InputBar({
   degradedMode,
   isSleeping = false,
   isGenerating,
+  imagesAvailable = true,
   micAvailable,
   language,
   onSend,
@@ -94,7 +96,7 @@ export const InputBar = memo(function InputBar({
   const canInteract = llmReady || degradedMode || isSleeping
   const canSend =
     canInteract &&
-    (draft.trim().length > 0 || pendingImages.length > 0) &&
+    (draft.trim().length > 0 || (imagesAvailable && pendingImages.length > 0)) &&
     !isGenerating
 
   const triggerSend = () => {
@@ -112,7 +114,7 @@ export const InputBar = memo(function InputBar({
 
   return (
     <div class="input-bar-wrap">
-      {pendingImages.length > 0 && (
+      {imagesAvailable && pendingImages.length > 0 && (
         <div class="input-attachment-strip">
           {pendingImages.map((img) => (
             <div key={img.id} class="input-attachment-chip">
@@ -140,33 +142,35 @@ export const InputBar = memo(function InputBar({
       )}
 
       <div class="input-bar">
-        <label
-          class="icon-btn"
-          title={t(language, 'input.attachImage')}
-          aria-label={t(language, 'input.attachImage')}
-          style={{
-            cursor:
-              isGenerating || !canInteract || atLimit ? 'not-allowed' : 'pointer',
-            opacity: isGenerating || !canInteract || atLimit ? 0.5 : 1,
-          }}
-        >
-          📷
-          <input
-            type="file"
-            accept="image/*"
-            multiple
-            disabled={isGenerating || !canInteract || atLimit}
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              const input = e.target as HTMLInputElement
-              const files = input.files ? Array.from(input.files) : []
-              if (files.length > 0) {
-                onSelectImages(files)
-                input.value = ''
-              }
+        {imagesAvailable && (
+          <label
+            class="icon-btn"
+            title={t(language, 'input.attachImage')}
+            aria-label={t(language, 'input.attachImage')}
+            style={{
+              cursor:
+                isGenerating || !canInteract || atLimit ? 'not-allowed' : 'pointer',
+              opacity: isGenerating || !canInteract || atLimit ? 0.5 : 1,
             }}
-          />
-        </label>
+          >
+            📷
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              disabled={isGenerating || !canInteract || atLimit}
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const input = e.target as HTMLInputElement
+                const files = input.files ? Array.from(input.files) : []
+                if (files.length > 0) {
+                  onSelectImages(files)
+                  input.value = ''
+                }
+              }}
+            />
+          </label>
+        )}
 
         <textarea
           ref={textareaRef}

@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   CURRENT_PREFS_VERSION,
   DEFAULT_MODEL_ID,
+  clearApiKey,
   getDefaultModelForDevice,
+  loadApiKey,
   loadPreferences,
+  saveApiKey,
 } from '../preferences'
 
 function mockStorage(initial?: Record<string, string>) {
@@ -108,5 +111,19 @@ describe('Preferences defaults & migrations', () => {
 
     const loaded = loadPreferences()
     expect(loaded.contextCompressionEnabled).toBe(false)
+  })
+
+  it('stores external API key separately from UserPreferences and defaults to browser provider', () => {
+    mockStorage()
+    const loaded = loadPreferences()
+    expect(loaded.llmProvider).toBe('browser')
+    expect(loadApiKey()).toBe('')
+
+    saveApiKey('  sk-secret-123  ')
+    expect(loadApiKey()).toBe('sk-secret-123')
+    expect(JSON.stringify(loadPreferences())).not.toContain('sk-secret-123')
+
+    clearApiKey()
+    expect(loadApiKey()).toBe('')
   })
 })

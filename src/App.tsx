@@ -81,6 +81,8 @@ import { InputBar, MAX_IMAGES_PER_MESSAGE, type ExternalDraftValue } from './com
 import { OnboardingProgressBar } from './components/OnboardingProgressBar'
 import { TicTacToeWidget } from './components/TicTacToeWidget'
 
+import type { SettingsTab } from './components/SettingsDrawer'
+
 const CharacterModal = lazy(() =>
   import('./components/CharacterModal').then((m) => ({ default: m.CharacterModal })),
 )
@@ -113,6 +115,7 @@ import {
 import { t } from './utils/i18n'
 import { formatBondContext } from './utils/bond'
 import {
+  loadApiKey,
   loadPreferences,
   updatePreferences,
   type UserPreferences,
@@ -198,7 +201,7 @@ export function App() {
 
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsTab, setSettingsTab] = useState<'base' | 'components' | 'advanced'>('base')
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('base')
   const [characterModalOpen, setCharacterModalOpen] = useState(false)
 
   // Core singletons
@@ -264,11 +267,14 @@ export function App() {
       : new IkiCharacterAdapter()
   }, [prefs.characterEngine])
 
+  const isApiMode = prefs.llmProvider === 'api'
+
   const willUseWebGpu = useMemo(() => {
+    if (isApiMode) return false
     if (prefs.preferredDevice === 'wasm') return false
     if (prefs.preferredDevice === 'webgpu') return true
     return capabilities?.hasWebGPU ?? true
-  }, [capabilities?.hasWebGPU, prefs.preferredDevice])
+  }, [capabilities?.hasWebGPU, isApiMode, prefs.preferredDevice])
 
   const constrainedDevice = useMemo(() => {
     if (capabilities?.isMobile) return true
@@ -281,12 +287,12 @@ export function App() {
         tabHidden,
         webglContextLost,
         initialBootPending,
-        llmLoadPhase: onboardingState.phaseLabel,
-        isGenerating,
-        isBgAiBusy,
-        activeDevice,
+        llmLoadPhase: isApiMode ? 'ready' : onboardingState.phaseLabel,
+        isGenerating: isApiMode ? false : isGenerating,
+        isBgAiBusy: isApiMode ? false : isBgAiBusy,
+        activeDevice: isApiMode ? 'wasm' : activeDevice,
         willUseWebGpu,
-        inCooldown: inGpuCooldown,
+        inCooldown: isApiMode ? false : inGpuCooldown,
         constrainedDevice,
         isTyping: isUserTyping,
       }),
@@ -295,6 +301,7 @@ export function App() {
       constrainedDevice,
       inGpuCooldown,
       initialBootPending,
+      isApiMode,
       isBgAiBusy,
       isGenerating,
       isUserTyping,
@@ -320,8 +327,11 @@ export function App() {
     async (task: () => Promise<void>) => {
       activeBgTasksRef.current += 1
       setIsBgAiBusy(true)
+      const usingLocalGpu =
+        prefsRef.current.llmProvider !== 'api' &&
+        (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice)
       try {
-        if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
+        if (usingLocalGpu) {
           characterAdapter.setPerformanceMode?.('eco', {
             targetFps: constrainedDevice ? 15 : 18,
             autonomousIdle: false,
@@ -332,7 +342,9 @@ export function App() {
         activeBgTasksRef.current = Math.max(0, activeBgTasksRef.current - 1)
         if (activeBgTasksRef.current === 0) {
           setIsBgAiBusy(false)
-          triggerGpuCooldown(GPU_COOLDOWN_AFTER_GEN_MS)
+          if (usingLocalGpu) {
+            triggerGpuCooldown(GPU_COOLDOWN_AFTER_GEN_MS)
+          }
         }
       }
     },
@@ -800,8 +812,69 @@ export function App() {
     [appendMessage, capabilities, characterAdapter, refreshComponentsAndStorage, triggerGpuCooldown],
   )
 
+  const activateApiBackend = useCallback(
+    async (
+      convId: string,
+      opts?: {
+        isInitialBoot?: boolean
+        existingMessagesCount?: number
+        activeFacts?: MemoryFact[]
+      },
+    ) => {
+      const llm = llmRef.current!
+      const machine = onboardingRef.current!
+      const currentPrefs = loadPreferences()
+      const apiKey = loadApiKey()
+
+      cancelDeferredBackgroundAi()
+      setPendingImages([])
+      isModelSleepingRef.current = false
+      setIsModelSleeping(false)
+      setInitialBootPending(false)
+
+      const configured = llm.configureApi({
+        baseUrl: currentPrefs.apiBaseUrl,
+        apiKey,
+        model: currentPrefs.apiModel,
+      })
+      machine.markSttReady(false)
+
+      if (!configured) {
+        machine.enableDegradedMode()
+        setStatus('degraded')
+        setGlobalError(t(currentPrefs.language, 'settings.model.apiIncomplete'))
+        return
+      }
+
+      setGlobalError(null)
+      machine.markLlmReady()
+      updatePreferences({ onboardingCompleted: true })
+      setStatus('ready')
+      characterAdapter.setPerformanceMode?.(constrainedDevice ? 'eco' : 'full', {
+        targetFps: constrainedDevice ? 30 : 60,
+        autonomousIdle: true,
+      })
+
+      if (opts?.isInitialBoot && (opts.existingMessagesCount ?? 0) === 0) {
+        const nameFact = opts.activeFacts?.find((f) => f.key === 'name')?.value
+        const welcomeText = nameFact
+          ? t(currentPrefs.language, 'onboarding.welcomeBackWithName', { name: nameFact })
+          : t(currentPrefs.language, 'onboarding.act4')
+        await appendMessage(convId, {
+          role: 'assistant',
+          content: welcomeText,
+          emotion: 'smile',
+          isOnboarding: true,
+        })
+        setEmotion('smile')
+      }
+    },
+    [appendMessage, cancelDeferredBackgroundAi, characterAdapter, constrainedDevice],
+  )
+
   const sleepModel = useCallback(
     async (opts?: { immediate?: boolean }) => {
+      if (prefsRef.current.llmProvider === 'api') return
       if (!llmRef.current?.isReady() || activeRequestIdRef.current !== null) return
       cancelDeferredBackgroundAi()
       stopSpeechPlayback()
@@ -816,6 +889,9 @@ export function App() {
   )
 
   const wakeModel = useCallback(async (): Promise<boolean> => {
+    if (prefsRef.current.llmProvider === 'api') {
+      return Boolean(llmRef.current?.isReady())
+    }
     if (llmRef.current?.isReady()) {
       isModelSleepingRef.current = false
       setIsModelSleeping(false)
@@ -841,6 +917,7 @@ export function App() {
   // Configurable background memory management: on mobile defaults to 60s auto-sleep
   // (terminating the worker to free ~3.5 GB of pinned WebGPU + WASM RAM), while desktop keeps alive.
   useEffect(() => {
+    if (prefs.llmProvider === 'api') return
     if (!tabHidden || !onboardingState.llmReady || isGenerating || isBgAiBusy) return
     const sleepDelayMs = getBackgroundSleepDelayMs(prefs.backgroundMemoryMode)
 
@@ -880,6 +957,7 @@ export function App() {
     isGenerating,
     onboardingState.llmReady,
     prefs.backgroundMemoryMode,
+    prefs.llmProvider,
     sleepModel,
     tabHidden,
   ])
@@ -985,6 +1063,17 @@ export function App() {
       const ttsEngine = await ttsRef.current!.init()
       if (ttsEngine) {
         onboardingRef.current!.markTtsReady()
+      }
+
+      const startupPrefs = loadPreferences()
+      if (startupPrefs.llmProvider === 'api') {
+        await activateApiBackend(conv.id, {
+          isInitialBoot: true,
+          existingMessagesCount: existingMessages.length,
+          activeFacts,
+        })
+        await refreshComponentsAndStorage()
+        return
       }
 
       try {
@@ -1536,11 +1625,13 @@ export function App() {
         }
 
         const fallbackText =
-          currentPrefs.language === 'ja'
-            ? '今は簡易モードです（ローカルAIはまだダウンロードされていません）が、ここにいるよ！'
-            : currentPrefs.language === 'en'
-              ? "I'm in reduced mode right now (local brain not downloaded yet), but I'm still here with you!"
-              : 'Sono in modalità ridotta al momento (il cervello locale non è ancora scaricato), ma sono comunque qui con te!'
+          currentPrefs.llmProvider === 'api'
+            ? t(currentPrefs.language, 'settings.model.apiIncomplete')
+            : currentPrefs.language === 'ja'
+              ? '今は簡易モードです（ローカルAIはまだダウンロードされていません）が、ここにいるよ！'
+              : currentPrefs.language === 'en'
+                ? "I'm in reduced mode right now (local brain not downloaded yet), but I'm still here with you!"
+                : 'Sono in modalità ridotta al momento (il cervello locale non è ancora scaricato), ma sono comunque qui con te!'
         const saved = await appendMessage(conversationId, {
           role: 'assistant',
           content: shouldReplyAsVoice ? '' : fallbackText,
@@ -1566,13 +1657,19 @@ export function App() {
       activeRequestIdRef.current = 'active'
 
       // With lightweight non-MSAA DPR-capped WebGL2 (OffscreenCanvas worker), keep Luna smoothly alive
-      // at 15–18 FPS with her thinking expression during inference — never frozen!
+      // at 15–18 FPS with her thinking expression during local inference — never frozen!
+      // In external API mode there is zero local GPU contention, so keep full FPS.
       setEmotion('thinking')
-      if (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice) {
+      if (
+        currentPrefs.llmProvider !== 'api' &&
+        (activeDevice === 'webgpu' || willUseWebGpu || constrainedDevice)
+      ) {
         characterAdapter.setPerformanceMode?.('eco', {
           targetFps: constrainedDevice ? 15 : 18,
           autonomousIdle: false,
         })
+        characterAdapter.playExpression('thinking')
+      } else {
         characterAdapter.playExpression('thinking')
       }
 
@@ -1915,6 +2012,7 @@ export function App() {
   )
 
   const handleSelectImages = useCallback(async (files: File[]) => {
+    if (prefsRef.current.llmProvider === 'api') return
     try {
       const remaining = MAX_IMAGES_PER_MESSAGE - pendingImages.length
       if (remaining <= 0) return
@@ -1932,7 +2030,7 @@ export function App() {
 
   const handleSend = useCallback(
     (text: string) => {
-      const imgs = pendingImages
+      const imgs = prefsRef.current.llmProvider === 'api' ? [] : pendingImages
       setPendingImages([])
       void sendTextMessage(text, imgs.length > 0 ? { images: imgs } : undefined)
     },
@@ -1941,6 +2039,7 @@ export function App() {
 
   const handleVoiceRecorded = useCallback(
     async (blob: Blob, durationSec: number) => {
+      if (prefsRef.current.llmProvider === 'api') return
       if (!conversationId || !activeCharacter) return
       setStatus('listening')
       let suspendedForAsr = false
@@ -2420,6 +2519,13 @@ export function App() {
         showMemoryBadge={prefs.memoryEnabled && !isAnonymousChat}
         isAnonymousChat={isAnonymousChat}
         hasWebGPU={capabilities?.hasWebGPU ?? false}
+        runtimeBadgeTitle={
+          isApiMode
+            ? `API · ${prefs.apiModel || 'External'}`
+            : activeDevice === 'webgpu'
+              ? 'WebGPU'
+              : 'WASM'
+        }
         onOpenCharacter={handleOpenCharacter}
         onOpenMemory={handleOpenMemory}
         onNewChat={handleNewChatClick}
@@ -2505,7 +2611,7 @@ export function App() {
                   ? '~3.93 GB'
                   : '~3.38 GB'
             }
-            isSleeping={isModelSleeping}
+            isSleeping={!isApiMode && isModelSleeping}
             onWake={handleWakeClick}
             onConfirmMetered={handleConfirmMetered}
             onRetry={handleRetryDownload}
@@ -2545,9 +2651,10 @@ export function App() {
             onRemoveImage={handleRemoveImage}
             llmReady={onboardingState.llmReady}
             degradedMode={onboardingState.degradedMode}
-            isSleeping={isModelSleeping}
+            isSleeping={!isApiMode && isModelSleeping}
             isGenerating={status === 'thinking'}
-            micAvailable={capabilities?.hasMediaRecorder ?? true}
+            imagesAvailable={!isApiMode}
+            micAvailable={!isApiMode && (capabilities?.hasMediaRecorder ?? true)}
             language={prefs.language}
             onSend={handleSend}
             onTypingChange={handleTypingChange}
@@ -2801,9 +2908,14 @@ export function App() {
               setSettingsOpen(false)
               if (conversationId) {
                 const latest = loadPreferences()
-                void purgeObsoleteModelCache(latest.llmModelId, latest.llmDtype)
-                  .catch(() => 0)
-                  .then(() => startLlmDownload(conversationId))
+                if (latest.llmProvider === 'api') {
+                  void activateApiBackend(conversationId)
+                } else {
+                  llmRef.current?.switchToBrowser()
+                  void purgeObsoleteModelCache(latest.llmModelId, latest.llmDtype)
+                    .catch(() => 0)
+                    .then(() => startLlmDownload(conversationId))
+                }
               }
             }}
             onExportAll={() => {

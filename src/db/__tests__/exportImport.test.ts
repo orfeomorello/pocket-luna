@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { OfflineAICompanionDB } from '../../db/database'
+import { clearApiKey, saveApiKey } from '../../utils/preferences'
 import { clearAllData, exportAllData, importAllData, startNewConversation } from '../exportImport'
 
 describe('IndexedDB Export / Import & Clear All', () => {
@@ -32,7 +33,10 @@ describe('IndexedDB Export / Import & Clear All', () => {
     await startNewConversation(testDb, 'luna-default', 'Second Chat')
     expect(await testDb.memory_facts.count()).toBe(1)
 
+    saveApiKey('sk-must-never-export')
     const json = await exportAllData(testDb)
+    clearApiKey()
+    expect(json).not.toContain('sk-must-never-export')
     const parsed = JSON.parse(json) as { schemaVersion: number; messages: unknown[]; memory_facts: unknown[] }
     expect(parsed.schemaVersion).toBe(1)
     expect(parsed.messages).toHaveLength(1)

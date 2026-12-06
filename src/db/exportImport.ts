@@ -34,11 +34,15 @@ export async function exportAllData(db: OfflineAICompanionDB): Promise<string> {
     db.settings.toArray(),
   ])
 
+  // Never leak any secret API key into exported backups (API key lives in its own localStorage slot)
+  const rawPrefs = { ...loadPreferences() } as UserPreferences & { apiKey?: unknown }
+  delete rawPrefs.apiKey
+
   const payload: FullBackupPayload = {
     schemaVersion: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     app: 'offline-ai-companion',
-    preferences: loadPreferences(),
+    preferences: rawPrefs,
     conversations,
     messages,
     summaries,
