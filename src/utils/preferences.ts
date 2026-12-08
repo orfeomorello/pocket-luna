@@ -129,6 +129,7 @@ export interface UserPreferences {
   customExtractionPrompt: string
   meteredDownloadAllowed: boolean
   privacyBlurBackground: boolean
+  privacyInternalKeyboard: boolean
   onboardingCompleted: boolean
   modelCacheMarkers: Record<string, ModelCacheMarker>
 }
@@ -177,6 +178,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   customExtractionPrompt: '',
   meteredDownloadAllowed: false,
   privacyBlurBackground: true,
+  privacyInternalKeyboard: false,
   onboardingCompleted: false,
   modelCacheMarkers: {},
 }
@@ -342,6 +344,10 @@ export function saveApiKey(apiKey: string): Promise<void> {
   })
 }
 
+export function clearApiKeyMemoryCache(): void {
+  apiKeyCache = null
+}
+
 export function clearApiKey(): Promise<void> {
   return runApiKeyOperation(async () => {
     await apiKeySecretDb.secrets.delete(API_KEY_RECORD_ID)
@@ -411,6 +417,15 @@ export function updatePreferences(patch: Partial<UserPreferences>): UserPreferen
   const next = { ...loadPreferences(), ...patch }
   savePreferences(next)
   return next
+}
+
+export function clearPreferencesStorage(): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.removeItem(STORAGE_KEY)
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function resetPreferences(): UserPreferences {

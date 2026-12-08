@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   CURRENT_PREFS_VERSION,
   DEFAULT_MODEL_ID,
+  DEFAULT_PREFERENCES,
   clearApiKey,
   getDefaultModelForDevice,
   loadApiKey,
   loadPreferences,
   saveApiKey,
+  savePreferences,
 } from '../preferences'
 
 function mockStorage(initial?: Record<string, string>) {
@@ -139,6 +141,27 @@ describe('Preferences defaults & migrations', () => {
 
     const loaded = loadPreferences()
     expect(loaded.contextCompressionEnabled).toBe(false)
+  })
+
+  it('keeps the optional internal keyboard disabled by default and for existing preferences', () => {
+    mockStorage()
+    expect(DEFAULT_PREFERENCES.privacyInternalKeyboard).toBe(false)
+    expect(loadPreferences().privacyInternalKeyboard).toBe(false)
+
+    mockStorage({
+      'offline-ai-companion:prefs:v1': JSON.stringify({
+        prefsVersion: CURRENT_PREFS_VERSION,
+        privacyBlurBackground: false,
+      }),
+    })
+    expect(loadPreferences().privacyInternalKeyboard).toBe(false)
+  })
+
+  it('persists an explicitly enabled internal keyboard across reloads', () => {
+    mockStorage()
+    const prefs = { ...loadPreferences(), privacyInternalKeyboard: true }
+    savePreferences(prefs)
+    expect(loadPreferences().privacyInternalKeyboard).toBe(true)
   })
 
   it('stores external API key encrypted and separately from UserPreferences, defaulting to browser provider', async () => {

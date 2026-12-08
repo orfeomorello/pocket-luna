@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- Replaced the `simple-keyboard` layout with a **custom, zero-dependency, mobile-first internal chat keyboard** (`src/components/InternalKeyboard.tsx`, `src/components/internalKeyboardLayout.ts`), lazily code-split so it is only fetched when actually opened. Includes max 10 keys/row QWERTY (IT/EN/JA) + `?123` / `=\<` symbol layers + Japanese 12-key kana keypad (`゛゜` dakuten/small-kana cycling and multi-tap/slide-to-pick), a 1-tap quick bar (Italian accents `à è é ì ò ù '` / punctuation), enlarged keycap press preview, slide-to-correct & release-to-commit, long-press accent popups, hold-to-repeat backspace, smart auto-capitalization, and double-space-to-period.
+- Added the **"Tastiera interna per la chat"** switch under `Settings → Privacy` (`privacyInternalKeyboard`, **disabled by default**). When enabled, the message field uses `inputMode="none"` so the system keyboard never appears on mobile, and the built-in keyboard opens on focus.
+- Added the matching IT/EN/JA strings (`input.keyboard*`, `settings.privacy.keyboard*`) and preference-persistence & keyboard-layout tests.
+
 ## 0.3.0 — 2026-12-03
 - Removed `LiquidAI/LFM3-Omni-2B-ONNX` (`src/ai/lfm3Omni/`) and integrated **`onnx-community/gemma-4-E2B-it-qat-mobile-ONNX`** (default, ~2.57 GB) and **`onnx-community/gemma-4-E2B-it-ONNX`** (Advanced desktop/FP32) via `@huggingface/transformers@4.3.2` (`Gemma4ForConditionalGeneration` + `AutoProcessor`).
 - Enabled official Gemma 4 sampling (`temperature: 1.0, top_k: 64, top_p: 0.95`), `enable_thinking: false` for fast direct replies, native audio-in understanding/ASR, and **multi-photo attachments (up to 10 images per message)** with cross-turn visual memory in worker RAM.

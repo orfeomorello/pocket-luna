@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  clearAppPinFailures,
+  clearAppPinStorage,
   disableAppPin,
+  getAppPinLockoutRemainingMs,
   loadAppPin,
+  recordAppPinFailure,
   setAppPin,
+  subscribeAppPinChanges,
   updateAppPinAutoLock,
   verifyAppPin,
 } from '../appPin'
@@ -50,5 +55,54 @@ describe('appPin', () => {
   it('rejects malformed PINs', async () => {
     await expect(setAppPin('12345', 5)).rejects.toThrow()
     expect(loadAppPin()).toBeNull()
+  })
+
+  it('enforces progressive lockout after repeated failures and clears on success', async () => {
+    await setAppPin('123456', 5)
+    expect(getAppPinLockoutRemainingMs(1000)).toBe(0)
+    expect(recordAppPinFailure(1000)).toEqual({ failures: 1, lockoutMs: 0 })
+    expect(recordAppPinFailure(2000)).toEqual({ failures: 2, lockoutMs: 0 })
+    expect(recordAppPinFailure(3000)).toEqual({ failures: 3, lockoutMs: 5_000 })
+    expect(getAppPinLockoutRemainingMs(4000)).toBe(4_000)
+    expect(getAppPinLockoutRemainingMs(8000)).toBe(0)
+    expect(recordAppPinFailure(9000)).toEqual({ failures: 4, lockoutMs: 15_000 })
+    expect(await verifyAppPin('123456')).toBe(true)
+    expect(getAppPinLockoutRemainingMs(9000)).toBe(0)
+    clearAppPinFailures()
+  })
+
+  it('notifies subscribers on PIN updates and clearAppPinStorage', async () => {
+    const events: string[] = []
+    const listeners = new Map<string, Set<(event: Event) => void>>()
+    vi.stubGlobal('window', {
+      dispatchEvent: (event: Event) => {
+        events.push(event.type)
+        for (const fn of listeners.get(event.type) ?? []) fn(event)
+        return true
+      },
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        const set = listeners.get(type) ?? new Set()
+        set.add(fn)
+        listeners.set(type, set)
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn)
+      },
+    })
+
+    let notified = 0
+    const unsub = subscribeAppPinChanges(() => {
+      notified += 1
+    })
+
+    await setAppPin('123456', 5)
+    const record = loadAppPin()!
+    await updateAppPinAutoLock(record, 0)
+    await disableAppPin('123456')
+    clearAppPinStorage()
+    unsub()
+
+    expect(notified).toBeGreaterThanOrEqual(4)
+    expect(events.length).toBeGreaterThanOrEqual(4)
   })
 })

@@ -135,6 +135,8 @@ export const Chat = memo(function Chat({
 }: ChatProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const scrollRafRef = useRef<number | null>(null)
+  const scrollSettleRafRef = useRef<number | null>(null)
+  const nearBottomRef = useRef(true)
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_MESSAGES)
   const lastConvIdRef = useRef<string | undefined>(undefined)
 
@@ -143,6 +145,7 @@ export const Chat = memo(function Chat({
     if (currentConvId !== lastConvIdRef.current) {
       lastConvIdRef.current = currentConvId
       setVisibleLimit(INITIAL_VISIBLE_MESSAGES)
+      nearBottomRef.current = true
     }
   }, [currentConvId])
 
@@ -154,21 +157,53 @@ export const Chat = memo(function Chat({
 
   const scheduleScrollToBottom = useMemo(
     () => () => {
+      nearBottomRef.current = true
       if (scrollRafRef.current !== null) return
       scrollRafRef.current = requestAnimationFrame(() => {
         scrollRafRef.current = null
         const el = scrollRef.current
         if (!el) return
         el.scrollTop = el.scrollHeight
+        if (scrollSettleRafRef.current !== null) {
+          cancelAnimationFrame(scrollSettleRafRef.current)
+        }
+        scrollSettleRafRef.current = requestAnimationFrame(() => {
+          scrollSettleRafRef.current = null
+          const current = scrollRef.current
+          if (current) current.scrollTop = current.scrollHeight
+        })
       })
     },
     [],
   )
 
   useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const onScroll = () => {
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+      nearBottomRef.current = distanceFromBottom <= 72
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (nearBottomRef.current) {
+          el.scrollTop = el.scrollHeight
+        }
+      })
+      ro.observe(el)
+    }
+
     return () => {
+      el.removeEventListener('scroll', onScroll)
+      ro?.disconnect()
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current)
+      }
+      if (scrollSettleRafRef.current !== null) {
+        cancelAnimationFrame(scrollSettleRafRef.current)
       }
     }
   }, [])

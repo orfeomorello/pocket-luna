@@ -1,6 +1,8 @@
 import { memo } from 'preact/compat'
+import type { ComponentType } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { t, type Language } from '../utils/i18n'
+import type { InternalKeyboardProps } from './InternalKeyboard'
 import { VoiceRecorder } from './VoiceRecorder'
 
 export const MAX_IMAGES_PER_MESSAGE = 10
@@ -29,6 +31,7 @@ interface InputBarProps {
   imagesAvailable?: boolean
   micAvailable: boolean
   language: Language
+  internalKeyboardEnabled: boolean
   onSend: (text: string) => void
   onTypingChange?: (isTyping: boolean) => void
   onTypingPulse?: (progressX: number) => void
@@ -51,6 +54,7 @@ export const InputBar = memo(function InputBar({
   imagesAvailable = true,
   micAvailable,
   language,
+  internalKeyboardEnabled,
   onSend,
   onTypingChange,
   onTypingPulse,
@@ -61,12 +65,56 @@ export const InputBar = memo(function InputBar({
 }: InputBarProps) {
   // Keep typing state local so every keystroke only re-renders InputBar (never App, Chat, or CharacterCanvas)
   const [draft, setDraft] = useState('')
+  const [internalKeyboardOpen, setInternalKeyboardOpen] = useState(false)
+  const [InternalKeyboardComponent, setInternalKeyboardComponent] =
+    useState<ComponentType<InternalKeyboardProps> | null>(null)
+  const [internalKeyboardLoadFailed, setInternalKeyboardLoadFailed] = useState(false)
   const wasTypingRef = useRef(false)
   const lastSeqRef = useRef<number>(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const inputBarRef = useRef<HTMLDivElement>(null)
+  const internalKeyboardActive = internalKeyboardEnabled && !internalKeyboardLoadFailed
+
+  useEffect(() => {
+    if (internalKeyboardEnabled) return
+    setInternalKeyboardOpen(false)
+    setInternalKeyboardLoadFailed(false)
+  }, [internalKeyboardEnabled])
+
+  useEffect(() => {
+    if (!internalKeyboardActive || !internalKeyboardOpen || InternalKeyboardComponent) return
+    let cancelled = false
+    void import('./InternalKeyboard')
+      .then((module) => {
+        if (!cancelled) setInternalKeyboardComponent(() => module.default)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setInternalKeyboardLoadFailed(true)
+          setInternalKeyboardOpen(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [InternalKeyboardComponent, internalKeyboardActive, internalKeyboardOpen])
+
+  useEffect(() => {
+    if (!internalKeyboardOpen) return
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const container = inputBarRef.current
+      if (!container) return
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+      if (path.includes(container) || container.contains(event.target as Node)) return
+      setInternalKeyboardOpen(false)
+    }
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true)
+    return () => document.removeEventListener('pointerdown', handleOutsidePointerDown, true)
+  }, [internalKeyboardOpen])
 
   useEffect(() => {
     setDraft('')
+    setInternalKeyboardOpen(false)
     if (wasTypingRef.current) {
       wasTypingRef.current = false
       onTypingChange?.(false)
@@ -89,6 +137,13 @@ export const InputBar = memo(function InputBar({
     }
     textareaRef.current?.focus()
   }, [externalDraft, onTypingChange, onTypingPulse])
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 110)}px`
+  }, [draft])
 
   const handleInput = (value: string) => {
     setDraft(value)
@@ -113,6 +168,8 @@ export const InputBar = memo(function InputBar({
     if (!canSend) return
     const textToSend = draft
     setDraft('')
+    setInternalKeyboardOpen(false)
+    textareaRef.current?.blur()
     if (wasTypingRef.current) {
       wasTypingRef.current = false
       onTypingChange?.(false)
@@ -123,7 +180,10 @@ export const InputBar = memo(function InputBar({
   const atLimit = pendingImages.length >= MAX_IMAGES_PER_MESSAGE
 
   return (
-    <div class="input-bar-wrap">
+    <div
+      ref={inputBarRef}
+      class={`input-bar-wrap${internalKeyboardOpen && internalKeyboardActive ? ' internal-keyboard-open' : ''}`}
+    >
       {imagesAvailable && pendingImages.length > 0 && (
         <div class="input-attachment-strip">
           {pendingImages.map((img) => (
@@ -187,7 +247,14 @@ export const InputBar = memo(function InputBar({
           class="input-field"
           rows={1}
           value={draft}
+          inputMode={internalKeyboardActive ? 'none' : undefined}
           placeholder={t(language, 'input.placeholder')}
+          onPointerDown={() => {
+            if (internalKeyboardActive) setInternalKeyboardOpen(true)
+          }}
+          onFocus={() => {
+            if (internalKeyboardActive) setInternalKeyboardOpen(true)
+          }}
           onInput={(e) => handleInput((e.target as HTMLTextAreaElement).value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -224,6 +291,20 @@ export const InputBar = memo(function InputBar({
           </button>
         )}
       </div>
+
+      {internalKeyboardActive && internalKeyboardOpen && InternalKeyboardComponent && (
+        <InternalKeyboardComponent
+          value={draft}
+          language={language}
+          textareaRef={textareaRef}
+          onChange={handleInput}
+          onSend={triggerSend}
+          onClose={() => {
+            setInternalKeyboardOpen(false)
+            textareaRef.current?.blur()
+          }}
+        />
+      )}
     </div>
   )
 })

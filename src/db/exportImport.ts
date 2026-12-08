@@ -7,7 +7,15 @@ import type {
   DbSummary,
   OfflineAICompanionDB,
 } from './database'
-import { loadPreferences, savePreferences, type UserPreferences } from '../utils/preferences'
+import {
+  clearApiKey,
+  clearPreferencesStorage,
+  loadPreferences,
+  savePreferences,
+  type UserPreferences,
+} from '../utils/preferences'
+import { clearAppPinStorage } from '../utils/appPin'
+import { clearChatEncryptionKeyAndCache } from './chatEncryption'
 
 export const SCHEMA_VERSION = 1
 
@@ -186,7 +194,7 @@ export async function clearAllConversations(db: OfflineAICompanionDB): Promise<v
 export async function clearAllData(db: OfflineAICompanionDB): Promise<void> {
   await db.transaction(
     'rw',
-    [db.conversations, db.messages, db.audioBlobs, db.summaries, db.memory_facts, db.settings],
+    [db.conversations, db.messages, db.audioBlobs, db.summaries, db.memory_facts, db.characters, db.settings],
     async () => {
       await Promise.all([
         db.conversations.clear(),
@@ -194,8 +202,12 @@ export async function clearAllData(db: OfflineAICompanionDB): Promise<void> {
         db.audioBlobs.clear(),
         db.summaries.clear(),
         db.memory_facts.clear(),
+        db.characters.clear(),
         db.settings.clear(),
       ])
     },
   )
+  await Promise.all([clearApiKey(), clearChatEncryptionKeyAndCache()])
+  clearAppPinStorage()
+  clearPreferencesStorage()
 }

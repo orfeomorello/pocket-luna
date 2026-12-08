@@ -78,19 +78,24 @@ interface SettingsDrawerProps {
   onImportAll: (file: File) => void
   onDeleteChat: () => void
   onClearAll: () => void
+  onLockNow?: () => void
 }
 
 interface PrivacyProtectionPanelProps {
   language: Language
   blurEnabled: boolean
+  internalKeyboardEnabled: boolean
   onBlurChange: (enabled: boolean) => void
+  onInternalKeyboardChange: (enabled: boolean) => void
   onLockNow: () => void
 }
 
 function PrivacyProtectionPanel({
   language,
   blurEnabled,
+  internalKeyboardEnabled,
   onBlurChange,
+  onInternalKeyboardChange,
   onLockNow,
 }: PrivacyProtectionPanelProps) {
   const [record, setRecord] = useState<AppPinRecord | null>(() => loadAppPin())
@@ -154,6 +159,23 @@ function PrivacyProtectionPanel({
         </div>
         <div style={{ marginTop: '8px', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
           {t(language, 'settings.privacy.blurBody')}
+        </div>
+      </div>
+
+      <div class="card-item">
+        <div class="row-between">
+          <strong>{t(language, 'settings.privacy.keyboardTitle')}</strong>
+          <button
+            type="button"
+            class="pill-btn"
+            onClick={() => onInternalKeyboardChange(!internalKeyboardEnabled)}
+            aria-pressed={internalKeyboardEnabled}
+          >
+            {t(language, internalKeyboardEnabled ? 'settings.privacy.enabled' : 'settings.privacy.disabled')}
+          </button>
+        </div>
+        <div style={{ marginTop: '8px', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+          {t(language, 'settings.privacy.keyboardBody')}
         </div>
       </div>
 
@@ -285,6 +307,7 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
     onImportAll,
     onDeleteChat,
     onClearAll,
+    onLockNow,
   } = props
 
   const [tab, setTab] = useState<SettingsTab>(initialTab)
@@ -654,8 +677,14 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
               <PrivacyProtectionPanel
                 language={lang}
                 blurEnabled={prefs.privacyBlurBackground}
+                internalKeyboardEnabled={prefs.privacyInternalKeyboard}
                 onBlurChange={(enabled) => onUpdatePrefs({ privacyBlurBackground: enabled })}
+                onInternalKeyboardChange={(enabled) => onUpdatePrefs({ privacyInternalKeyboard: enabled })}
                 onLockNow={() => {
+                  if (onLockNow) {
+                    onLockNow()
+                    return
+                  }
                   clearAppPinUnlockedSession()
                   window.location.reload()
                 }}

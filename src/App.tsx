@@ -100,7 +100,7 @@ const SettingsDrawer = lazy(() =>
 
 const BACKGROUND_VRAM_TRIM_MS = 180_000
 import { db, type DbCharacter, type DbMessage } from './db/database'
-import { migrateChatTextAtRest } from './db/chatEncryption'
+import { clearChatEncryptionCache, migrateChatTextAtRest } from './db/chatEncryption'
 import {
   clearAllConversations,
   clearAllData,
@@ -124,10 +124,12 @@ import {
   isAppPinUnlockedForSession,
   loadAppPin,
   markAppPinUnlockedForSession,
+  subscribeAppPinChanges,
   type AppPinRecord,
 } from './utils/appPin'
 import { formatBondContext } from './utils/bond'
 import {
+  clearApiKeyMemoryCache,
   loadApiKey,
   loadPreferences,
   updatePreferences,
@@ -161,15 +163,21 @@ export function App() {
 
   useEffect(() => {
     setPinRecord(loadAppPin())
+    return subscribeAppPinChanges(() => {
+      setPinRecord(loadAppPin())
+    })
+  }, [])
+
+  const lockNow = useCallback(() => {
+    clearAppPinUnlockedSession()
+    clearChatEncryptionCache()
+    clearApiKeyMemoryCache()
+    setSessionUnlocked(false)
   }, [])
 
   useEffect(() => {
     if (!pinRecord) return
     hiddenAtRef.current = document.hidden ? Date.now() : null
-    const lockNow = () => {
-      clearAppPinUnlockedSession()
-      window.location.reload()
-    }
     const onVisibilityChange = () => {
       if (document.hidden) {
         hiddenAtRef.current = Date.now()
@@ -187,7 +195,7 @@ export function App() {
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => document.removeEventListener('visibilitychange', onVisibilityChange)
-  }, [pinRecord])
+  }, [lockNow, pinRecord])
 
   if (pinRecord === undefined) {
     return <div class="app-pin-screen" aria-busy="true" />
@@ -201,16 +209,15 @@ export function App() {
         onUnlock={() => {
           markAppPinUnlockedForSession()
           setSessionUnlocked(true)
-          window.location.reload()
         }}
       />
     )
   }
 
-  return <UnlockedApp />
+  return <UnlockedApp onLockNow={lockNow} />
 }
 
-function UnlockedApp() {
+function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences())
   const prefsRef = useRef<UserPreferences>(prefs)
   prefsRef.current = prefs
@@ -263,6 +270,11 @@ function UnlockedApp() {
   const [inGpuCooldown, setInGpuCooldown] = useState(false)
   const [tabHidden, setTabHidden] = useState(() =>
     typeof document !== 'undefined' ? document.hidden : false,
+  )
+  const [windowBlurred, setWindowBlurred] = useState(() =>
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+      ? !document.hasFocus()
+      : false,
   )
   const [webglContextLost, setWebglContextLost] = useState(false)
   const [selfieFlashSeq, setSelfieFlashSeq] = useState(0)
@@ -505,14 +517,20 @@ function UnlockedApp() {
     [runBackgroundAiTask],
   )
 
-  // Pause rendering automatically when browser tab is backgrounded
+  // Pause rendering automatically when browser tab is backgrounded, and blur privacy shield on window blur
   useEffect(() => {
     if (typeof document === 'undefined') return
     setTabHidden(document.hidden)
     const onVisibilityChange = () => setTabHidden(document.hidden)
+    const onWindowBlur = () => setWindowBlurred(true)
+    const onWindowFocus = () => setWindowBlurred(false)
     document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('blur', onWindowBlur)
+      window.removeEventListener('focus', onWindowFocus)
       if (gpuCooldownTimerRef.current !== null) {
         window.clearTimeout(gpuCooldownTimerRef.current)
       }
@@ -2770,7 +2788,7 @@ function UnlockedApp() {
 
   return (
     <div
-      class={`app-shell${gpuDecision.softenVisualEffects ? ' gpu-busy' : ''}${tabHidden && prefs.privacyBlurBackground ? ' privacy-blurred' : ''}`}
+      class={`app-shell${gpuDecision.softenVisualEffects ? ' gpu-busy' : ''}${(tabHidden || windowBlurred) && prefs.privacyBlurBackground ? ' privacy-blurred' : ''}`}
     >
       <Header
         language={prefs.language}
@@ -2921,6 +2939,7 @@ function UnlockedApp() {
             imagesAvailable={!isApiMode}
             micAvailable={!isApiMode && (capabilities?.hasMediaRecorder ?? true)}
             language={prefs.language}
+            internalKeyboardEnabled={prefs.privacyInternalKeyboard}
             onSend={handleSend}
             onTypingChange={handleTypingChange}
             onTypingPulse={handleTypingPulse}
@@ -3211,11 +3230,13 @@ function UnlockedApp() {
               void clearAllData(db).then(async () => {
                 await assemblerRef.current!.dispose()
                 setFacts([])
+                setPrefs(loadPreferences())
                 await handleNewChat()
                 await Promise.all([refreshPrivacyStats(), refreshComponentsAndStorage()])
                 setSettingsOpen(false)
               })
             }}
+            onLockNow={onLockNow}
           />
         </Suspense>
       )}

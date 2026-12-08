@@ -1,5 +1,6 @@
 import Dexie, {
   type DBCore,
+  type DBCoreCursor,
   type DBCoreTable,
   type Middleware,
   type Table,
@@ -73,11 +74,27 @@ function isChatTable(name: string): name is ChatTableName {
   return name === 'messages' || name === 'summaries'
 }
 
+export function isChatEncryptionSupported(): boolean {
+  return typeof crypto !== 'undefined' && Boolean(crypto.subtle)
+}
+
 function requireWebCrypto(): Crypto {
-  if (typeof crypto === 'undefined' || !crypto.subtle) {
+  if (!isChatEncryptionSupported()) {
     throw new Error('La cifratura locale richiede HTTPS o localhost.')
   }
   return crypto
+}
+
+export function clearChatEncryptionCache(): void {
+  plaintextCache.clear()
+  revisionsByTable.messages.clear()
+  revisionsByTable.summaries.clear()
+}
+
+export async function clearChatEncryptionKeyAndCache(): Promise<void> {
+  clearChatEncryptionCache()
+  chatEncryptionKeyPromise = null
+  await chatEncryptionKeyDb.keys.delete(CHAT_KEY_RECORD_ID)
 }
 
 function getChatEncryptionKey(): Promise<CryptoKey> {
@@ -162,6 +179,7 @@ function textPayloadsEqual(
 async function encryptChatRecord(table: ChatTableName, value: unknown): Promise<StoredChatRecord> {
   const record = value as StoredChatRecord
   if (record._encryptedText) return record
+  if (!isChatEncryptionSupported()) return record
 
   const id = String(record.id)
   const payload = extractTextPayload(table, record)
@@ -286,10 +304,71 @@ function wrapChatTable(table: ChatTableName, downTable: DBCoreTable): DBCoreTabl
     },
     async openCursor(req) {
       const cursor = await downTable.openCursor(req)
-      if (!cursor || req.values === false || cursor.value === undefined) return cursor
-      const value = await Dexie.waitFor(decryptChatRecord(table, cursor.value))
-      Object.defineProperty(cursor, 'value', { value, configurable: true })
-      return cursor
+      if (!cursor || req.values === false) return cursor
+
+      let currentValue =
+        cursor.value !== undefined
+          ? await Dexie.waitFor(decryptChatRecord(table, cursor.value))
+          : undefined
+
+      const wrappedCursor: DBCoreCursor = {
+        get trans() {
+          return cursor.trans
+        },
+        get key() {
+          return cursor.key
+        },
+        get primaryKey() {
+          return cursor.primaryKey
+        },
+        get value() {
+          return currentValue
+        },
+        get done() {
+          return cursor.done
+        },
+        continue(key?: unknown) {
+          cursor.continue(key)
+        },
+        continuePrimaryKey(key: unknown, primaryKey: unknown) {
+          cursor.continuePrimaryKey(key, primaryKey)
+        },
+        advance(count: number) {
+          cursor.advance(count)
+        },
+        stop(value?: unknown) {
+          cursor.stop(value)
+        },
+        fail(error: Error) {
+          cursor.fail(error)
+        },
+        start(onNext: () => void) {
+          return cursor.start(() => {
+            if (cursor.done || cursor.value === undefined) {
+              currentValue = undefined
+              onNext()
+              return
+            }
+            void Dexie.waitFor(decryptChatRecord(table, cursor.value))
+              .then((decrypted) => {
+                currentValue = decrypted
+                onNext()
+              })
+              .catch((err: unknown) => {
+                cursor.fail(err instanceof Error ? err : new Error(String(err)))
+              })
+          })
+        },
+        async next() {
+          await cursor.next()
+          currentValue =
+            cursor.value !== undefined
+              ? await Dexie.waitFor(decryptChatRecord(table, cursor.value))
+              : undefined
+          return wrappedCursor
+        },
+      }
+      return wrappedCursor
     },
   }
 }
@@ -323,17 +402,26 @@ export function migrateChatTextAtRest(db: OfflineAICompanionDB): Promise<void> {
   if (existing) return existing
 
   const migration = (async () => {
+    if (!isChatEncryptionSupported()) {
+      throw new Error('La cifratura locale richiede HTTPS o localhost.')
+    }
     const marker = await db.settings.get(CHAT_ENCRYPTION_MIGRATION_KEY)
     if (marker?.value === true) return
 
     for (const table of ['messages', 'summaries'] as const) {
-      let offset = 0
+      let lastId: string | null = null
       while (true) {
-        const batch = await db.table(table).orderBy('id').offset(offset).limit(MIGRATION_BATCH_SIZE).toArray()
+        const query =
+          lastId === null
+            ? db.table(table).orderBy('id')
+            : db.table(table).where('id').above(lastId)
+        const batch = await query.limit(MIGRATION_BATCH_SIZE).toArray()
         if (batch.length === 0) break
         const legacy = batch.filter(isLegacyChatTextRecord)
         if (legacy.length > 0) await db.table(table).bulkPut(legacy)
-        offset += batch.length
+        const lastRecord = batch[batch.length - 1] as { id?: unknown } | undefined
+        if (!lastRecord || lastRecord.id === undefined || lastRecord.id === null) break
+        lastId = String(lastRecord.id)
         await yieldToBrowser()
       }
     }

@@ -1,7 +1,10 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { OfflineAICompanionDB, type DbMessage, type DbSummary } from '../database'
-import { migrateChatTextAtRest } from '../chatEncryption'
+import {
+  clearChatEncryptionKeyAndCache,
+  migrateChatTextAtRest,
+} from '../chatEncryption'
 import { exportAllData, importAllData } from '../exportImport'
 
 interface RawEncryptedRecord {
@@ -224,6 +227,35 @@ describe('Chat text encryption at rest', () => {
 
     await migrateChatTextAtRest(testDb)
     expect(await testDb.messages.get(legacyMessage.id)).toEqual(legacyMessage)
+
+    await testDb.delete()
+  })
+
+  it('decrypts every record during cursor .each() iteration and clears key on wipe', async () => {
+    const testDb = new OfflineAICompanionDB(`test-chat-cursor-${crypto.randomUUID()}`)
+    const m1 = makeMessage({ id: 'm1', content: 'Primo messaggio', createdAt: 100 })
+    const m2 = makeMessage({ id: 'm2', content: 'Secondo messaggio', createdAt: 200 })
+    const m3 = makeMessage({ id: 'm3', content: 'Terzo messaggio', createdAt: 300 })
+    await testDb.messages.bulkPut([m1, m2, m3])
+
+    const seen: string[] = []
+    await testDb.messages.orderBy('createdAt').each((msg) => {
+      seen.push(msg.content)
+    })
+    expect(seen).toEqual(['Primo messaggio', 'Secondo messaggio', 'Terzo messaggio'])
+
+    await clearChatEncryptionKeyAndCache()
+    const keyDb = await openRawDatabase('offline-ai-companion-chat-crypto')
+    try {
+      const masterKey = await new Promise<unknown>((resolve, reject) => {
+        const request = keyDb.transaction('keys', 'readonly').objectStore('keys').get('master-key')
+        request.onerror = () => reject(request.error)
+        request.onsuccess = () => resolve(request.result)
+      })
+      expect(masterKey).toBeUndefined()
+    } finally {
+      keyDb.close()
+    }
 
     await testDb.delete()
   })
