@@ -11,6 +11,7 @@ import {
 import {
   buildIncrementalInputIds,
   canContinueKvCache,
+  canUseKvCacheForTurn,
   extractIncrementalDeltaText,
   resolveEosTokenId,
   type KvCacheEntry,
@@ -706,8 +707,15 @@ async function runGenerationInner(params: {
 
   const enableThinking = Boolean(params.enableThinking) && !params.greedy
   const isUtilityCall = params.cacheEpoch === 0
-  const canUseKvCache =
-    !kvCacheDisabledForSession && params.cacheEpoch > 0 && !rawImagesForTurn && !hasAudio
+  // Only images/audio attached to THIS turn force a full encoder pass. Recalled images
+  // (cachedImages) live inside the cached KV prefix already, so follow-up turns can reuse it.
+  const hasNewImages = Boolean(params.images && params.images.length > 0)
+  const canUseKvCache = canUseKvCacheForTurn({
+    kvCacheDisabledForSession,
+    cacheEpoch: params.cacheEpoch,
+    hasNewImages,
+    hasAudio,
+  })
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const buildFullInputs = async (): Promise<Record<string, any>> => {

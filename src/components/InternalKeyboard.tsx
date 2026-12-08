@@ -1,12 +1,15 @@
 import './InternalKeyboard.css'
 import type { RefObject } from 'preact'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { t, type Language } from '../utils/i18n'
 import {
   applyDoubleSpacePeriod,
+  clampSelection,
   cycleKanaCharacter,
   deleteBackwardAtSelection,
   getDefaultLayer,
+  resolveSelectionAfterValueChange,
+  resolveSelectionForEdit,
   getKeyboardRows,
   getQuickBarKeys,
   insertTextAtSelection,
@@ -14,6 +17,7 @@ import {
   toggleJapaneseDakuten,
   type KeyboardLayer,
   type KeyDef,
+  type SelectionRange,
   type ShiftMode,
 } from './internalKeyboardLayout'
 
@@ -65,9 +69,13 @@ export default function InternalKeyboard({
   const alternatesRef = useRef<HTMLDivElement>(null)
 
   const valueRef = useRef(value)
+  const lastPropValueRef = useRef(value)
   const onChangeRef = useRef(onChange)
   const onSendRef = useRef(onSend)
-  valueRef.current = value
+  if (value !== lastPropValueRef.current) {
+    lastPropValueRef.current = value
+    valueRef.current = value
+  }
   onChangeRef.current = onChange
   onSendRef.current = onSend
 
@@ -94,56 +102,128 @@ export default function InternalKeyboard({
   activePreviewRef.current = activePreview
 
   const activePointerIdRef = useRef<number | null>(null)
+  const bkspPointerIdRef = useRef<number | null>(null)
   const longPressTimerRef = useRef<number | null>(null)
   const bkspDelayTimerRef = useRef<number | null>(null)
   const bkspRepeatTimerRef = useRef<number | null>(null)
-  const caretFrameRef = useRef<number>(0)
+  const pendingSelfEditRef = useRef<{ value: string; caret: number } | null>(null)
+  const isApplyingEditRef = useRef(false)
   const lastShiftTapRef = useRef<number>(0)
   const lastSpaceTapRef = useRef<number>(0)
   const lastKanaTapRef = useRef<{ keyId: string; at: number } | null>(null)
 
   const keyLookupRef = useRef<Map<string, KeyDef>>(new Map())
 
+  const getLiveSelection = useCallback((): SelectionRange => {
+    const textarea = textareaRef.current
+    const currentVal = valueRef.current
+    const domSelection =
+      textarea && textarea.selectionStart !== null
+        ? { start: textarea.selectionStart, end: textarea.selectionEnd ?? textarea.selectionStart }
+        : null
+    const domValueMatches = Boolean(textarea && textarea.value === currentVal)
+    const resolved = resolveSelectionForEdit(
+      selectionRef.current,
+      domSelection,
+      domValueMatches,
+      currentVal.length,
+    )
+    selectionRef.current = resolved
+    return resolved
+  }, [textareaRef])
+
   // Reset layer and auto-cap when language changes
   useEffect(() => {
     const nextLayer = getDefaultLayer(language)
     setLayer(nextLayer)
-    const caret = selectionRef.current.start
+    const caret = getLiveSelection().start
     setShift(language !== 'ja' && shouldAutoCapitalize(valueRef.current, caret) ? 'once' : 'off')
     lastKanaTapRef.current = null
-  }, [language])
+  }, [getLiveSelection, language])
 
-  // Keep selection clamped whenever external value changes
-  useEffect(() => {
-    const len = value.length
+  // Keep the tracked selection in sync after value prop commits.
+  useLayoutEffect(() => {
     const textarea = textareaRef.current
-    const start = Math.max(0, Math.min(textarea?.selectionStart ?? selectionRef.current.start, len))
-    const end = Math.max(start, Math.min(textarea?.selectionEnd ?? selectionRef.current.end, len))
-    selectionRef.current = { start, end }
+    const pending = pendingSelfEditRef.current
+    if (pending && pending.value === value) {
+      pendingSelfEditRef.current = null
+      const nextCaret = Math.max(0, Math.min(pending.caret, value.length))
+      selectionRef.current = { start: nextCaret, end: nextCaret }
+      if (textarea && (textarea.selectionStart !== nextCaret || textarea.selectionEnd !== nextCaret)) {
+        isApplyingEditRef.current = true
+        try {
+          textarea.setSelectionRange(nextCaret, nextCaret)
+        } catch {
+          // Ignore if element is not focusable/selectable
+        } finally {
+          isApplyingEditRef.current = false
+        }
+      }
+      return
+    }
+
+    if (pending && valueRef.current === pending.value) {
+      return
+    }
+
+    pendingSelfEditRef.current = null
+    const domSelection =
+      textarea && textarea.selectionStart !== null
+        ? { start: textarea.selectionStart, end: textarea.selectionEnd ?? textarea.selectionStart }
+        : null
+    selectionRef.current = resolveSelectionAfterValueChange(
+      selectionRef.current,
+      domSelection,
+      false,
+      value.length,
+    )
   }, [textareaRef, value])
 
-  // Sync selection from textarea user interactions
+  // Sync selection from textarea user interactions (taps, clicks, drag handles)
   useEffect(() => {
     const textarea = textareaRef.current
     if (!textarea) return
 
     const syncFromTextarea = () => {
-      const len = valueRef.current.length
-      const start = Math.max(0, Math.min(textarea.selectionStart ?? len, len))
-      const end = Math.max(start, Math.min(textarea.selectionEnd ?? start, len))
-      selectionRef.current = { start, end }
+      if (isApplyingEditRef.current) return
+      if (textarea.value !== valueRef.current) return
+      if (textarea.selectionStart === null) return
+      const next = clampSelection(
+        {
+          start: textarea.selectionStart,
+          end: textarea.selectionEnd ?? textarea.selectionStart,
+        },
+        valueRef.current.length,
+      )
+      if (next.start !== selectionRef.current.start || next.end !== selectionRef.current.end) {
+        lastKanaTapRef.current = null
+        lastSpaceTapRef.current = 0
+      }
+      selectionRef.current = next
+    }
+
+    const handleDocumentSelectionChange = () => {
+      if (document.activeElement === textarea) {
+        syncFromTextarea()
+      }
     }
 
     textarea.addEventListener('select', syncFromTextarea)
     textarea.addEventListener('keyup', syncFromTextarea)
+    textarea.addEventListener('click', syncFromTextarea)
     textarea.addEventListener('pointerup', syncFromTextarea)
     textarea.addEventListener('focus', syncFromTextarea)
+    textarea.addEventListener('selectionchange', syncFromTextarea)
+    document.addEventListener('selectionchange', handleDocumentSelectionChange)
 
     return () => {
       textarea.removeEventListener('select', syncFromTextarea)
       textarea.removeEventListener('keyup', syncFromTextarea)
+      textarea.removeEventListener('click', syncFromTextarea)
       textarea.removeEventListener('pointerup', syncFromTextarea)
       textarea.removeEventListener('focus', syncFromTextarea)
+      textarea.removeEventListener('selectionchange', syncFromTextarea)
+      document.removeEventListener('selectionchange', handleDocumentSelectionChange)
     }
   }, [textareaRef])
 
@@ -155,6 +235,7 @@ export default function InternalKeyboard({
   }, [])
 
   const stopBackspaceRepeat = useCallback(() => {
+    bkspPointerIdRef.current = null
     if (bkspDelayTimerRef.current !== null) {
       window.clearTimeout(bkspDelayTimerRef.current)
       bkspDelayTimerRef.current = null
@@ -168,23 +249,41 @@ export default function InternalKeyboard({
 
   const applyEdit = useCallback(
     (nextValue: string, nextCaret: number) => {
+      const prevValue = valueRef.current
+      const clampedCaret = Math.max(0, Math.min(nextCaret, nextValue.length))
       valueRef.current = nextValue
-      selectionRef.current = { start: nextCaret, end: nextCaret }
-      onChangeRef.current(nextValue)
+      selectionRef.current = { start: clampedCaret, end: clampedCaret }
 
-      cancelAnimationFrame(caretFrameRef.current)
-      caretFrameRef.current = requestAnimationFrame(() => {
-        const textarea = textareaRef.current
-        if (!textarea) return
+      const textarea = textareaRef.current
+      if (textarea) {
+        isApplyingEditRef.current = true
         try {
-          textarea.setSelectionRange(nextCaret, nextCaret)
+          const prevScrollTop = textarea.scrollTop
+          if (document.activeElement !== textarea) {
+            textarea.focus({ preventScroll: true })
+          }
+          if (textarea.value !== nextValue) {
+            textarea.value = nextValue
+          }
+          textarea.setSelectionRange(clampedCaret, clampedCaret)
+          if (clampedCaret >= nextValue.length) {
+            textarea.scrollTop = textarea.scrollHeight
+          } else {
+            textarea.scrollTop = prevScrollTop
+          }
         } catch {
           // Ignore if element is not focusable/selectable
+        } finally {
+          isApplyingEditRef.current = false
         }
-        if (nextCaret >= nextValue.length) {
-          textarea.scrollTop = textarea.scrollHeight
-        }
-      })
+      }
+
+      if (nextValue !== prevValue) {
+        pendingSelfEditRef.current = { value: nextValue, caret: clampedCaret }
+        onChangeRef.current(nextValue)
+      } else {
+        pendingSelfEditRef.current = null
+      }
     },
     [textareaRef],
   )
@@ -198,7 +297,7 @@ export default function InternalKeyboard({
       usedAlternate?: boolean,
     ) => {
       const currentVal = valueRef.current
-      const { start, end } = selectionRef.current
+      const { start, end } = getLiveSelection()
       const now = Date.now()
 
       // Multi-tap cycling in Japanese kana mode when tapping the same kana key quickly
@@ -242,7 +341,7 @@ export default function InternalKeyboard({
         }
       }
     },
-    [applyEdit, language],
+    [applyEdit, getLiveSelection, language],
   )
 
   const commitPreview = useCallback(
@@ -378,6 +477,9 @@ export default function InternalKeyboard({
     }
 
     const handlePointerUp = (e: PointerEvent) => {
+      if (bkspPointerIdRef.current === e.pointerId) {
+        stopBackspaceRepeat()
+      }
       if (activePointerIdRef.current !== e.pointerId) return
       activePointerIdRef.current = null
       clearLongPressTimer()
@@ -389,6 +491,9 @@ export default function InternalKeyboard({
     }
 
     const handlePointerCancel = (e: PointerEvent) => {
+      if (bkspPointerIdRef.current === e.pointerId) {
+        stopBackspaceRepeat()
+      }
       if (activePointerIdRef.current !== e.pointerId) return
       activePointerIdRef.current = null
       clearLongPressTimer()
@@ -403,24 +508,20 @@ export default function InternalKeyboard({
       window.removeEventListener('pointerup', handlePointerUp)
       window.removeEventListener('pointercancel', handlePointerCancel)
     }
-  }, [clearLongPressTimer, commitPreview, startPreviewForKey])
+  }, [clearLongPressTimer, commitPreview, startPreviewForKey, stopBackspaceRepeat])
 
-  // Cleanup all timers/RAF on unmount
+  // Cleanup all timers on unmount
   useEffect(() => {
     return () => {
       clearLongPressTimer()
       stopBackspaceRepeat()
-      cancelAnimationFrame(caretFrameRef.current)
     }
   }, [clearLongPressTimer, stopBackspaceRepeat])
 
   const handleBackspaceOnce = useCallback(() => {
     lastKanaTapRef.current = null
-    const result = deleteBackwardAtSelection(
-      valueRef.current,
-      selectionRef.current.start,
-      selectionRef.current.end,
-    )
+    const { start, end } = getLiveSelection()
+    const result = deleteBackwardAtSelection(valueRef.current, start, end)
     applyEdit(result.value, result.caret)
     vibrateTap()
 
@@ -431,7 +532,7 @@ export default function InternalKeyboard({
     ) {
       setShift('once')
     }
-  }, [applyEdit, language])
+  }, [applyEdit, getLiveSelection, language])
 
   const handleSpecialAction = useCallback(
     (action: NonNullable<KeyDef['action']>) => {
@@ -465,16 +566,13 @@ export default function InternalKeyboard({
 
       if (action === 'space') {
         const now = Date.now()
+        const { start, end } = getLiveSelection()
         if (
           language !== 'ja' &&
           layerRef.current === 'letters' &&
           now - lastSpaceTapRef.current <= DOUBLE_SPACE_MS
         ) {
-          const periodResult = applyDoubleSpacePeriod(
-            valueRef.current,
-            selectionRef.current.start,
-            selectionRef.current.end,
-          )
+          const periodResult = applyDoubleSpacePeriod(valueRef.current, start, end)
           if (periodResult) {
             lastSpaceTapRef.current = 0
             applyEdit(periodResult.value, periodResult.caret)
@@ -488,12 +586,7 @@ export default function InternalKeyboard({
 
         lastSpaceTapRef.current = now
         const spaceChar = layerRef.current === 'kana' ? '　' : ' '
-        const result = insertTextAtSelection(
-          valueRef.current,
-          selectionRef.current.start,
-          selectionRef.current.end,
-          spaceChar,
-        )
+        const result = insertTextAtSelection(valueRef.current, start, end, spaceChar)
         applyEdit(result.value, result.caret)
         vibrateTap()
 
@@ -508,18 +601,15 @@ export default function InternalKeyboard({
       }
 
       if (action === 'dakuten') {
-        const result = toggleJapaneseDakuten(
-          valueRef.current,
-          selectionRef.current.start,
-          selectionRef.current.end,
-        )
+        const { start, end } = getLiveSelection()
+        const result = toggleJapaneseDakuten(valueRef.current, start, end)
         if (result) {
           applyEdit(result.value, result.caret)
           vibrateTap()
         }
       }
     },
-    [applyEdit, language],
+    [applyEdit, getLiveSelection, language],
   )
 
   const quickKeys = useMemo(() => getQuickBarKeys(language, shift), [language, shift])
@@ -570,6 +660,7 @@ export default function InternalKeyboard({
 
     if (def.action === 'bksp') {
       stopBackspaceRepeat()
+      bkspPointerIdRef.current = e.pointerId
       setPressedSpecialId('bksp')
       handleBackspaceOnce()
       bkspDelayTimerRef.current = window.setTimeout(() => {
@@ -623,7 +714,13 @@ export default function InternalKeyboard({
       class="internal-keyboard"
       role="group"
       aria-label={t(language, 'input.keyboardTitle')}
-      onPointerDown={(e) => e.stopPropagation()}
+      onPointerDown={(e) => {
+        e.stopPropagation()
+        if (!(e.target as HTMLElement | null)?.closest('.ik-close-btn')) {
+          e.preventDefault()
+        }
+      }}
+      onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => e.stopPropagation()}
     >
       <div class="ik-inner">
@@ -651,7 +748,7 @@ export default function InternalKeyboard({
             class="ik-close-btn"
             aria-label={t(language, 'input.keyboardClose')}
             title={t(language, 'input.keyboardClose')}
-            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={onClose}
           >
             ✕

@@ -27,6 +27,47 @@ const MODEL_CANVAS_H = 960
 
 const imageCache = new Map<string, HTMLImageElement>()
 
+/**
+ * `canvas.toDataURL()` encodes synchronously and can block the main thread for 50-150 ms
+ * on a 600x800 JPEG on mobile. `toBlob` + FileReader produce the same data URL without
+ * stalling the chat while the selfie is composed. Falls back to the sync API when the
+ * browser/runtime does not provide the async one.
+ */
+function canvasToJpegDataUrl(canvas: HTMLCanvasElement, quality: number): Promise<string> {
+  return new Promise<string>((resolve) => {
+    const fallback = () => resolve(canvas.toDataURL('image/jpeg', quality))
+    try {
+      if (typeof canvas.toBlob !== 'function' || typeof FileReader === 'undefined') {
+        fallback()
+        return
+      }
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            fallback()
+            return
+          }
+          const reader = new FileReader()
+          reader.onload = () => {
+            const result = reader.result
+            resolve(
+              typeof result === 'string' && result.length > 0
+                ? result
+                : canvas.toDataURL('image/jpeg', quality),
+            )
+          }
+          reader.onerror = fallback
+          reader.readAsDataURL(blob)
+        },
+        'image/jpeg',
+        quality,
+      )
+    } catch {
+      fallback()
+    }
+  })
+}
+
 function loadCachedImage(src: string): Promise<HTMLImageElement | null> {
   const cached = imageCache.get(src)
   if (cached && cached.complete && cached.naturalWidth > 0) {
@@ -378,7 +419,7 @@ export async function composeCompanionSelfie(
   ctx.fillRect(0, 0, SELFIE_W, SELFIE_H)
   ctx.restore()
 
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.88)
+  const dataUrl = await canvasToJpegDataUrl(canvas, 0.88)
   const filename = buildSelfieFilename(opts.characterName, opts.emotion)
   return { dataUrl, filename, width: SELFIE_W, height: SELFIE_H }
 }

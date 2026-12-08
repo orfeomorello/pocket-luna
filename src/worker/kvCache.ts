@@ -205,3 +205,30 @@ export function resolveEosTokenId(
   if (eosSet.size === 0) return null
   return eosSet.has(lastTokenId) ? lastTokenId : null
 }
+
+export interface KvTurnEligibility {
+  kvCacheDisabledForSession: boolean
+  cacheEpoch: number
+  /** Images attached to THIS turn need a fresh vision-encoder pass. */
+  hasNewImages: boolean
+  /** Audio attached to THIS turn needs a fresh audio-encoder pass. */
+  hasAudio: boolean
+}
+
+/**
+ * Decides whether a turn may reuse the previous KV-cache.
+ *
+ * Only *newly* attached images/audio force a full prefill: their encoder outputs must be
+ * merged into the prompt. Images recalled from `cachedImages` on follow-up turns are already
+ * embedded inside the cached prefix, so they must NOT trigger a second vision pass (and must
+ * not invalidate the cache). This is what makes multi-turn visual memory cheap after the
+ * first photo instead of re-prefilling the whole history every turn.
+ */
+export function canUseKvCacheForTurn(opts: KvTurnEligibility): boolean {
+  return (
+    !opts.kvCacheDisabledForSession &&
+    opts.cacheEpoch > 0 &&
+    !opts.hasNewImages &&
+    !opts.hasAudio
+  )
+}

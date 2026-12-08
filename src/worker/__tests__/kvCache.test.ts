@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildIncrementalInputIds,
   canContinueKvCache,
+  canUseKvCacheForTurn,
   extractIncrementalDeltaText,
   resolveEosTokenId,
   type KvCacheEntry,
@@ -118,5 +119,29 @@ describe('Gemma 4 incremental KV-cache helpers', () => {
     expect(resolveEosTokenId(106n, [1, 106])).toBe(106n)
     expect(resolveEosTokenId(55n, [1, 106], 2)).toBeNull()
     expect(resolveEosTokenId(106n, undefined, 106)).toBe(106n)
+  })
+})
+
+describe('KV-cache eligibility per turn', () => {
+  const eligible = {
+    kvCacheDisabledForSession: false,
+    cacheEpoch: 1,
+    hasNewImages: false,
+    hasAudio: false,
+  }
+
+  it('allows reuse on plain text follow-up turns', () => {
+    expect(canUseKvCacheForTurn(eligible)).toBe(true)
+  })
+
+  it('allows reuse when images are merely recalled from a previous turn (already in the KV prefix)', () => {
+    expect(canUseKvCacheForTurn({ ...eligible, hasNewImages: false })).toBe(true)
+  })
+
+  it('forces full prefill for newly attached images, audio, utility calls and disabled sessions', () => {
+    expect(canUseKvCacheForTurn({ ...eligible, hasNewImages: true })).toBe(false)
+    expect(canUseKvCacheForTurn({ ...eligible, hasAudio: true })).toBe(false)
+    expect(canUseKvCacheForTurn({ ...eligible, cacheEpoch: 0 })).toBe(false)
+    expect(canUseKvCacheForTurn({ ...eligible, kvCacheDisabledForSession: true })).toBe(false)
   })
 })

@@ -36,6 +36,8 @@ from collections import deque
 import io
 import json
 import math
+import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -1751,7 +1753,12 @@ def main() -> None:
     parser.add_argument("--order", type=int, default=10, help="Sort order in the character grid")
     parser.add_argument("--tagline-it", default="", help="Short Italian tagline for preview card")
     parser.add_argument("--tagline-en", default="", help="Short English tagline for preview card")
-    parser.add_argument("--prompt", default="", help="Optional custom systemPrompt for character.json")
+    parser.add_argument("--tagline-ja", default="", help="Short Japanese tagline for preview card")
+    parser.add_argument(
+        "--prompt",
+        default="",
+        help="Optional custom systemPrompt for character.json (preserve it when regenerating!)",
+    )
     parser.add_argument("--neck-y", type=int, default=0)
     parser.add_argument("--eye-y", type=int, default=0)
     parser.add_argument("--eye-dx", type=int, default=0)
@@ -1855,9 +1862,26 @@ def main() -> None:
 
     manifest_out: str | None = None
     if args.write_manifest:
-        slug = out_dir.name.lower()
+        # Vite's roster plugin derives the public URL from the FOLDER name, so the folder
+        # itself must already be a URL-safe lowercase slug (silently accepting "My Hero"
+        # would produce a broken `/characters/My Hero/...` model URL).
+        slug = out_dir.name
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", slug):
+            parser.error(
+                "--out-dir folder must be a lowercase slug matching [a-z0-9][a-z0-9_-]* "
+                "(e.g. public/characters/my-character)"
+            )
         char_id = args.character_id.strip() or f"{slug}-default"
         model_file = Path(args.iki_out).name if args.iki_out else f"{slug}.iki"
+
+        manifest_path = out_dir / "character.json"
+        if manifest_path.exists():
+            print(
+                "Warning: character.json already exists and will be overwritten — "
+                "custom systemPrompt/taglines are lost unless passed again as CLI flags.",
+                file=sys.stderr,
+            )
+
         manifest: dict[str, Any] = {
             "id": char_id,
             "slug": slug,
@@ -1867,6 +1891,7 @@ def main() -> None:
             "tagline": {
                 "it": args.tagline_it.strip() or f"Compagno virtuale ({args.name})",
                 "en": args.tagline_en.strip() or f"Virtual companion ({args.name})",
+                "ja": args.tagline_ja.strip() or f"バーチャルコンパニオン（{args.name}）",
             },
             "voice": args.voice,
             "speed": 1.0,
@@ -1877,7 +1902,6 @@ def main() -> None:
         }
         if args.prompt.strip():
             manifest["systemPrompt"] = args.prompt.strip()
-        manifest_path = out_dir / "character.json"
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         manifest_out = str(manifest_path)
 

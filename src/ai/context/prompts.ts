@@ -28,6 +28,11 @@ const SCENE_DESC_IT: Record<StageSceneId, string> = {
   library: 'in una calda libreria silenziosa con lampade soffuse',
   rooftop: 'su una terrazza panoramica con vista sulle luci della città',
   pizzeria: 'in una calda pizzeria italiana tradizionale davanti al forno a legna',
+  station: 'in una stazione ferroviaria al tramonto, tra i binari',
+  carnival: 'in un luna park illuminato di notte, vicino alla ruota panoramica',
+  zen: 'in un giardino zen davanti a un tempio, con la neve',
+  museum: 'in una galleria d’arte silenziosa',
+  jazz: 'in un jazz club intimo e illuminato di notte',
   neutral: 'qui davanti a lui',
 }
 
@@ -39,6 +44,11 @@ const SCENE_DESC_EN: Record<StageSceneId, string> = {
   library: 'in a warm, quiet library with soft lamps',
   rooftop: 'on a cozy city rooftop terrace overlooking glowing lights',
   pizzeria: 'in a cozy traditional Italian pizzeria by the wood-fired oven',
+  station: 'on a train station platform at sunset',
+  carnival: 'at a night-lit amusement park by the Ferris wheel',
+  zen: 'in a snowy zen temple garden',
+  museum: 'in a quiet art gallery',
+  jazz: 'in an intimate jazz club at night',
   neutral: 'right here in front of them',
 }
 
@@ -50,6 +60,11 @@ const SCENE_DESC_JA: Record<StageSceneId, string> = {
   library: 'やわらかなランプが灯る静かな図書館',
   rooftop: '街の明かりを見渡す屋上テラス',
   pizzeria: '薪窯のある温かなイタリアンピッツェリア',
+  station: '夕暮れの駅のホーム',
+  carnival: '夜の遊園地の観覧車のそば',
+  zen: '雪の降る禅寺の庭',
+  museum: '静かな美術館の画廊',
+  jazz: '夜の小さなジャズバー',
   neutral: '目の前の空間',
 }
 

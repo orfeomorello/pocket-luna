@@ -61,8 +61,8 @@ By default Pocket Luna runs **100% locally in your browser** using Gemma 4 ONNX,
 
 ## Adding a Custom `.iki` Character
 1. Open the **Character** panel (tap the character name in the top-left corner).
-2. Use **Load `.iki` file** to import a `@ikijs/format`-compliant model, or **Create character from image (Auto-Rig)** to generate an animated `.iki` from a local PNG/JPG/WebP.
-3. To add a new built-in 2.5D character to the app roster (zero TypeScript changes required), run [`scripts/generate_iki_character.py`](scripts/generate_iki_character.py) or simply hand [`docs/ANIME-CHARACTER-WORKFLOW.md`](docs/ANIME-CHARACTER-WORKFLOW.md) to your favorite LLM / coding agent.
+2. Use **Load `.iki` file** to import a `@ikijs/format`-compliant model. **Create character from image (Auto-Rig)** is a lightweight preview (one static layer, 3 expressions) — for the full 2.5D rig use the Python pipeline below.
+3. To add a new built-in 2.5D character to the app roster (zero TypeScript changes required), install the Python dependencies (`python -m pip install -r scripts/requirements.txt`), run [`scripts/generate_iki_character.py`](scripts/generate_iki_character.py) with `--write-manifest`, or simply hand [`docs/ANIME-CHARACTER-WORKFLOW.md`](docs/ANIME-CHARACTER-WORKFLOW.md) to your favorite LLM / coding agent.
 
 ## Development & Verification
 ```bash

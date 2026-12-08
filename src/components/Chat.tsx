@@ -4,6 +4,8 @@ import type { PlaybackState } from '../audio/audioPlayback'
 import type { DbMessage } from '../db/database'
 import { t, type Language } from '../utils/i18n'
 import { MessageBubble } from './MessageBubble'
+import { computeNextAutoScroll } from './chatScroll'
+import { canRegenerateMessageAt } from './messageActions'
 
 const INITIAL_VISIBLE_MESSAGES = 40
 const LOAD_MORE_STEP = 40
@@ -119,6 +121,7 @@ interface ChatProps {
   onTogglePlay: (messageId: string) => void
   onSeek: (messageId: string, seconds: number) => void
   onDeleteMessage: (messageId: string) => void
+  onRegenerateMessage: (messageId: string) => void
 }
 
 export const Chat = memo(function Chat({
@@ -132,22 +135,17 @@ export const Chat = memo(function Chat({
   onTogglePlay,
   onSeek,
   onDeleteMessage,
+  onRegenerateMessage,
 }: ChatProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const scrollRafRef = useRef<number | null>(null)
   const scrollSettleRafRef = useRef<number | null>(null)
   const nearBottomRef = useRef(true)
+  const userTouchingRef = useRef(false)
+  const lastScrollTopRef = useRef(0)
+  const prevLastMessageIdRef = useRef<string | undefined>(undefined)
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_MESSAGES)
   const lastConvIdRef = useRef<string | undefined>(undefined)
-
-  const currentConvId = messages[0]?.conversationId
-  useEffect(() => {
-    if (currentConvId !== lastConvIdRef.current) {
-      lastConvIdRef.current = currentConvId
-      setVisibleLimit(INITIAL_VISIBLE_MESSAGES)
-      nearBottomRef.current = true
-    }
-  }, [currentConvId])
 
   const hiddenCount = Math.max(0, messages.length - visibleLimit)
   const visibleMessages = useMemo(
@@ -155,42 +153,114 @@ export const Chat = memo(function Chat({
     [hiddenCount, messages],
   )
 
-  const scheduleScrollToBottom = useMemo(
-    () => () => {
-      nearBottomRef.current = true
-      if (scrollRafRef.current !== null) return
-      scrollRafRef.current = requestAnimationFrame(() => {
-        scrollRafRef.current = null
-        const el = scrollRef.current
-        if (!el) return
-        el.scrollTop = el.scrollHeight
+  const { followBottom, forceScrollToBottom, cancelScheduledScroll, scrollToBottomNow } =
+    useMemo(() => {
+      const cancel = () => {
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current)
+          scrollRafRef.current = null
+        }
         if (scrollSettleRafRef.current !== null) {
           cancelAnimationFrame(scrollSettleRafRef.current)
-        }
-        scrollSettleRafRef.current = requestAnimationFrame(() => {
           scrollSettleRafRef.current = null
-          const current = scrollRef.current
-          if (current) current.scrollTop = current.scrollHeight
+        }
+      }
+
+      const toBottomNow = (el: HTMLDivElement) => {
+        el.scrollTop = el.scrollHeight
+        lastScrollTopRef.current = el.scrollTop
+      }
+
+      const schedule = (force: boolean) => {
+        if (force) {
+          nearBottomRef.current = true
+        } else if (!nearBottomRef.current || userTouchingRef.current) {
+          return
+        }
+        if (scrollRafRef.current !== null) return
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = null
+          if (!force && (!nearBottomRef.current || userTouchingRef.current)) return
+          const el = scrollRef.current
+          if (!el) return
+          toBottomNow(el)
+          if (scrollSettleRafRef.current !== null) {
+            cancelAnimationFrame(scrollSettleRafRef.current)
+          }
+          scrollSettleRafRef.current = requestAnimationFrame(() => {
+            scrollSettleRafRef.current = null
+            if (!nearBottomRef.current || userTouchingRef.current) return
+            const current = scrollRef.current
+            if (current) toBottomNow(current)
+          })
         })
-      })
-    },
-    [],
-  )
+      }
+
+      return {
+        followBottom: () => schedule(false),
+        forceScrollToBottom: () => schedule(true),
+        cancelScheduledScroll: cancel,
+        scrollToBottomNow: toBottomNow,
+      }
+    }, [])
+
+  const currentConvId = messages[0]?.conversationId
+  useEffect(() => {
+    if (currentConvId !== lastConvIdRef.current) {
+      lastConvIdRef.current = currentConvId
+      setVisibleLimit(INITIAL_VISIBLE_MESSAGES)
+      nearBottomRef.current = true
+      forceScrollToBottom()
+    }
+  }, [currentConvId, forceScrollToBottom])
 
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
+    lastScrollTopRef.current = el.scrollTop
+
     const onScroll = () => {
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-      nearBottomRef.current = distanceFromBottom <= 72
+      const nextAutoScroll = computeNextAutoScroll({
+        currentAutoScroll: nearBottomRef.current,
+        scrollTop: el.scrollTop,
+        prevScrollTop: lastScrollTopRef.current,
+        distanceFromBottom,
+      })
+      lastScrollTopRef.current = el.scrollTop
+      nearBottomRef.current = nextAutoScroll
+      if (!nextAutoScroll) {
+        cancelScheduledScroll()
+      }
     }
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) {
+        nearBottomRef.current = false
+        cancelScheduledScroll()
+      }
+    }
+
+    const onTouchStart = () => {
+      userTouchingRef.current = true
+      cancelScheduledScroll()
+    }
+
+    const onTouchEnd = () => {
+      userTouchingRef.current = false
+    }
+
     el.addEventListener('scroll', onScroll, { passive: true })
+    el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchend', onTouchEnd, { passive: true })
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true })
 
     let ro: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
-        if (nearBottomRef.current) {
-          el.scrollTop = el.scrollHeight
+        if (nearBottomRef.current && !userTouchingRef.current) {
+          scrollToBottomNow(el)
         }
       })
       ro.observe(el)
@@ -198,30 +268,43 @@ export const Chat = memo(function Chat({
 
     return () => {
       el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchend', onTouchEnd)
+      el.removeEventListener('touchcancel', onTouchEnd)
       ro?.disconnect()
-      if (scrollRafRef.current !== null) {
-        cancelAnimationFrame(scrollRafRef.current)
-      }
-      if (scrollSettleRafRef.current !== null) {
-        cancelAnimationFrame(scrollSettleRafRef.current)
-      }
+      cancelScheduledScroll()
     }
-  }, [])
+  }, [cancelScheduledScroll, scrollToBottomNow])
 
-  const lastMessageId = messages[messages.length - 1]?.id
+  const lastMessage = messages[messages.length - 1]
+  const lastMessageId = lastMessage?.id
+  const lastMessageRole = lastMessage?.role
   useEffect(() => {
-    scheduleScrollToBottom()
-  }, [lastMessageId, generationPhase, scheduleScrollToBottom])
+    const isNewUserMessage =
+      lastMessageId !== undefined &&
+      lastMessageId !== prevLastMessageIdRef.current &&
+      lastMessageRole === 'user'
+    prevLastMessageIdRef.current = lastMessageId
+    if (isNewUserMessage) {
+      forceScrollToBottom()
+    } else {
+      followBottom()
+    }
+  }, [lastMessageId, lastMessageRole, generationPhase, followBottom, forceScrollToBottom])
 
   const handleLoadEarlier = () => {
     const el = scrollRef.current
     const prevHeight = el?.scrollHeight ?? 0
     const prevTop = el?.scrollTop ?? 0
+    nearBottomRef.current = false
+    cancelScheduledScroll()
     setVisibleLimit((prev) => prev + LOAD_MORE_STEP)
     if (el) {
       requestAnimationFrame(() => {
         const delta = el.scrollHeight - prevHeight
         el.scrollTop = prevTop + delta
+        lastScrollTopRef.current = el.scrollTop
       })
     }
   }
@@ -248,24 +331,30 @@ export const Chat = memo(function Chat({
         </div>
       )}
 
-      {visibleMessages.map((m) => (
-        <MessageBubble
-          key={m.id}
-          message={m}
-          playback={playback.activeMessageId === m.id ? playback : IDLE_PLAYBACK}
-          showTranscriptDefault={showTranscriptDefault}
-          language={language}
-          onTogglePlay={onTogglePlay}
-          onSeek={onSeek}
-          onDelete={onDeleteMessage}
-        />
-      ))}
+      {visibleMessages.map((m, visibleIdx) => {
+        const idx = hiddenCount + visibleIdx
+        const busy = generationPhase !== 'idle'
+        return (
+          <MessageBubble
+            key={m.id}
+            message={m}
+            playback={playback.activeMessageId === m.id ? playback : IDLE_PLAYBACK}
+            showTranscriptDefault={showTranscriptDefault}
+            language={language}
+            onTogglePlay={onTogglePlay}
+            onSeek={onSeek}
+            onDelete={onDeleteMessage}
+            onRegenerate={onRegenerateMessage}
+            canRegenerate={canRegenerateMessageAt(messages, idx, busy)}
+          />
+        )
+      })}
 
       <StreamingReplySlot
         channel={streamingChannel}
         generationPhase={generationPhase}
         language={language}
-        onContentGrowth={scheduleScrollToBottom}
+        onContentGrowth={followBottom}
       />
     </div>
   )

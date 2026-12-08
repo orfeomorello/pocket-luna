@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest'
 import type { Language } from '../../utils/i18n'
 import {
   applyDoubleSpacePeriod,
+  clampSelection,
   cycleKanaCharacter,
   deleteBackwardAtSelection,
   getDefaultLayer,
   getKeyboardRows,
   getQuickBarKeys,
   insertTextAtSelection,
+  resolveSelectionAfterValueChange,
+  resolveSelectionForEdit,
   shouldAutoCapitalize,
   toggleJapaneseDakuten,
   type KeyboardLayer,
@@ -48,6 +51,73 @@ describe('internalKeyboardLayout', () => {
     expect(keyQ?.label).toBe('Q')
     expect(keyQ?.value).toBe('Q')
     expect(keyE?.alternates).toEqual(['È', 'É', 'Ê', 'Ë'])
+  })
+
+  it('clamps a tracked caret to the current text length without moving it backwards', () => {
+    // A backspace in the middle of the text must keep the caret exactly there
+    // (the bug was a caret silently reset to 0 after the value was rewritten).
+    expect(clampSelection({ start: 5, end: 5 }, 10)).toEqual({ start: 5, end: 5 })
+    expect(clampSelection({ start: 4, end: 4 }, 4)).toEqual({ start: 4, end: 4 })
+    expect(clampSelection({ start: 9, end: 12 }, 10)).toEqual({ start: 9, end: 10 })
+    expect(clampSelection({ start: -3, end: 2 }, 10)).toEqual({ start: 0, end: 2 })
+    expect(clampSelection({ start: 8, end: 3 }, 10)).toEqual({ start: 8, end: 8 })
+  })
+
+  it('does not let the transient DOM caret overwrite a caret set by our own keyboard edit', () => {
+    const trackedAfterBackspace = { start: 4, end: 4 }
+    const domAfterValueRewrite = { start: 0, end: 0 }
+
+    // Our own edit: keep the tracked caret (was the reported "jumps to line start" bug).
+    expect(
+      resolveSelectionAfterValueChange(trackedAfterBackspace, domAfterValueRewrite, true, 10),
+    ).toEqual({ start: 4, end: 4 })
+
+    // External draft change: the DOM caret is authoritative.
+    expect(
+      resolveSelectionAfterValueChange(trackedAfterBackspace, domAfterValueRewrite, false, 10),
+    ).toEqual({ start: 0, end: 0 })
+
+    // No DOM selection available: fall back to the tracked caret.
+    expect(
+      resolveSelectionAfterValueChange(trackedAfterBackspace, null, false, 10),
+    ).toEqual({ start: 4, end: 4 })
+  })
+
+  it('prefers live DOM caret/selection over stale tracked selection when DOM value matches', () => {
+    // User tapped or dragged mobile caret handle to position 6 while tracked was still 0 or end
+    expect(
+      resolveSelectionForEdit({ start: 0, end: 0 }, { start: 6, end: 6 }, true, 12),
+    ).toEqual({ start: 6, end: 6 })
+
+    // User selected a range in the middle of the sentence
+    expect(
+      resolveSelectionForEdit({ start: 12, end: 12 }, { start: 3, end: 8 }, true, 12),
+    ).toEqual({ start: 3, end: 8 })
+
+    // Live DOM selection is clamped to current text length
+    expect(
+      resolveSelectionForEdit({ start: 2, end: 2 }, { start: 20, end: 25 }, true, 12),
+    ).toEqual({ start: 12, end: 12 })
+
+    // When DOM value does not match tracked value or DOM selection is null, fall back to tracked
+    expect(
+      resolveSelectionForEdit({ start: 4, end: 4 }, { start: 0, end: 0 }, false, 12),
+    ).toEqual({ start: 4, end: 4 })
+    expect(
+      resolveSelectionForEdit({ start: 4, end: 4 }, null, true, 12),
+    ).toEqual({ start: 4, end: 4 })
+  })
+
+  it('keeps mid-sentence caret consistent across sequential backspace and insert edits', () => {
+    const initial = 'ciao mondo'
+    const del1 = deleteBackwardAtSelection(initial, 4, 4)
+    expect(del1).toEqual({ value: 'cia mondo', caret: 3 })
+
+    const del2 = deleteBackwardAtSelection(del1.value, del1.caret, del1.caret)
+    expect(del2).toEqual({ value: 'ci mondo', caret: 2 })
+
+    const ins1 = insertTextAtSelection(del2.value, del2.caret, del2.caret, 'ao')
+    expect(ins1).toEqual({ value: 'ciao mondo', caret: 4 })
   })
 
   it('inserts text at selection and replaces selected range', () => {

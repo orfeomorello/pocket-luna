@@ -78,6 +78,7 @@ import { CharacterCanvas, resolveTimeOfDay } from './components/CharacterCanvas'
 import { Chat, StreamingTextChannel, type GenerationPhase } from './components/Chat'
 import { Header, type CompanionStatus } from './components/Header'
 import { InputBar, MAX_IMAGES_PER_MESSAGE, type ExternalDraftValue } from './components/InputBar'
+import { canRegenerateMessageAt, getResendText } from './components/messageActions'
 import { OnboardingProgressBar } from './components/OnboardingProgressBar'
 import { PinLockScreen } from './components/PinLockScreen'
 import { TicTacToeWidget } from './components/TicTacToeWidget'
@@ -645,18 +646,33 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
         createdAt: Date.now(),
         ...msg,
       }
+      // Paint the bubble before the encrypted IndexedDB write finishes: selfies carry a
+      // base64 payload, so awaiting the write first makes the reply feel sluggish on mobile.
+      if (convId === conversationIdRef.current) {
+        setMessages((prev) => {
+          const next = [...prev, full]
+          messagesRef.current = next
+          return next
+        })
+      }
       if (!isAnonymousChat) {
-        await db.messages.put(full)
-        if (convId !== conversationIdRef.current) {
-          await db.messages.delete(full.id)
+        try {
+          await db.messages.put(full)
+          if (convId !== conversationIdRef.current) {
+            await db.messages.delete(full.id)
+          }
+        } catch (err) {
+          // Roll the optimistic bubble back if persistence actually failed.
+          if (convId === conversationIdRef.current) {
+            setMessages((prev) => {
+              const next = prev.filter((m) => m.id !== full.id)
+              messagesRef.current = next
+              return next
+            })
+          }
+          throw err
         }
       }
-      if (convId !== conversationIdRef.current) return full
-      setMessages((prev) => {
-        const next = [...prev, full]
-        messagesRef.current = next
-        return next
-      })
       return full
     },
     [isAnonymousChat],
@@ -697,6 +713,37 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
     setCacheEpoch(assemblerRef.current?.getEpoch() ?? 1)
     if (!isAnonymousChat) await refreshPrivacyStats()
   }, [isAnonymousChat, refreshPrivacyStats, stopSpeechPlayback])
+
+  /**
+   * Drops a message and everything after it (there is no branching in this chat), then
+   * invalidates the positional KV-cache so the next turn cannot reuse a stale prefix.
+   */
+  const truncateMessagesFrom = useCallback(
+    async (index: number): Promise<boolean> => {
+      const all = messagesRef.current
+      const removed = all.slice(index)
+      if (removed.length === 0) return false
+      const session = chatSessionRef.current
+
+      if (!isAnonymousChat) {
+        const ids = removed.map((m) => m.id)
+        await db.messages.bulkDelete(ids)
+        for (const m of removed) {
+          if (m.audioBlobId) await db.audioBlobs.delete(m.audioBlobId)
+        }
+      }
+      const next = all.slice(0, index)
+      setMessages(next)
+      messagesRef.current = next
+      await assemblerRef.current?.invalidate()
+      setCacheEpoch(assemblerRef.current?.getEpoch() ?? 1)
+      llmRef.current?.disposeCache()
+      if (chatSessionRef.current !== session) return false
+      if (!isAnonymousChat) await refreshPrivacyStats()
+      return true
+    },
+    [isAnonymousChat, refreshPrivacyStats],
+  )
 
   const startSpeechPlayback = useCallback(
     async (msg: DbMessage, startRatio = 0) => {
@@ -1588,6 +1635,8 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
         isVoiceInput?: boolean
         images?: PreparedImageAttachment[]
         gpuAlreadyYielded?: boolean
+        /** Regenerating the same turn must not farm bond points. */
+        skipBondPoints?: boolean
       },
     ) => {
       const currentPrefs = prefsRef.current
@@ -2051,7 +2100,9 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
         if (!isCurrentSession()) return
         let normalized = normalizeResponse(gen.text, l0)
 
-        if (normalized.needsRegenerate && !gen.aborted) {
+        // An empty reply already falls back to the local greeting below; regenerating it
+        // pays a second full TTFT for no benefit. Prompt leaks still deserve a retry.
+        if (normalized.needsRegenerate && normalized.reason !== 'empty' && !gen.aborted) {
           gen = await runGen()
           if (!isCurrentSession()) return
           normalized = normalizeResponse(gen.text, l0)
@@ -2140,7 +2191,7 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
           )
           if (!isCurrentSession()) return
         }
-        if (!gen.aborted) {
+        if (!gen.aborted && !opts?.skipBondPoints) {
           addBondPoints(shouldAttachSelfie ? 3 : 1)
         }
         setStatus('ready')
@@ -2247,6 +2298,34 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
   const handleRemoveImage = useCallback((id: string) => {
     setPendingImages((prev) => prev.filter((img) => img.id !== id))
   }, [])
+
+  const handleRegenerateMessage = useCallback(
+    (messageId: string) => {
+      const busy = status === 'thinking' || generationPhase !== 'idle'
+      if (busy) return
+      const all = messagesRef.current
+      const idx = all.findIndex((m) => m.id === messageId)
+      if (!canRegenerateMessageAt(all, idx, busy)) return
+
+      let userIdx = idx - 1
+      while (userIdx >= 0 && all[userIdx]!.role !== 'user') userIdx--
+      if (userIdx < 0) return
+      const userMessage = all[userIdx]!
+      const text = getResendText(userMessage)
+      if (!text) return
+
+      void (async () => {
+        const ok = await truncateMessagesFrom(idx)
+        if (!ok) return
+        // Reuse the original user turn instead of appending a duplicate one.
+        await sendTextMessage(text, {
+          existingUserMessageId: userMessage.id,
+          skipBondPoints: true,
+        })
+      })()
+    },
+    [generationPhase, sendTextMessage, status, truncateMessagesFrom],
+  )
 
   const handleSend = useCallback(
     (text: string) => {
@@ -2868,6 +2947,7 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
             onDeleteMessage={(messageId) => {
               void handleDeleteMessage(messageId)
             }}
+            onRegenerateMessage={handleRegenerateMessage}
           />
 
           {trisOpen && (

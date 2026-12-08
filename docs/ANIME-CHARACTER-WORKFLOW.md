@@ -25,6 +25,12 @@ CRITICAL: Pure solid flat #FFFFFF white background, completely empty, NO furnitu
 
 ## 2. Python Pipeline: Single Image to 2.5D `.iki` File
 
+Install the Python dependencies once (Python 3.9+):
+
+```bash
+python -m pip install -r scripts/requirements.txt
+```
+
 The script [generate_iki_character.py](../scripts/generate_iki_character.py) uses **Python 3 + Pillow + NumPy** to:
 1. Remove the background via border flood-fill (preserving interior whites on clothes and eyes).
 2. Auto-detect facial landmarks (`cx`, `eye_y`, `eye_dx`, `brow_y`, `mouth_y`, `chin_y`, `neck_y`) anchoring chin and mouth to real eye geometry.
@@ -42,6 +48,8 @@ python scripts/generate_iki_character.py \
 
 ### Optional Parameters
 - `--texture-format webp|png`: embedded texture format in `.iki` (default `webp`, lossless for lashes/brows/mouth and q92 for torso/head).
+- `--tagline-ja <text>`: Japanese tagline for the preview card (otherwise a generic one is written).
+- `--character-id <id>`: overrides the default `<slug>-default` id. The `--out-dir` folder name MUST already be a lowercase slug (`[a-z0-9][a-z0-9_-]*`), because Vite derives the public URL from the folder name. The script fails fast with an actionable error otherwise.
 - `--save-debug-layers`: also saves intermediate PNG layers in `--out-dir` for inspection/debugging (disabled by default to keep `public/` and `dist/` lean).
 - `--eye-y <px>`, `--eye-dx <px>`: eye vertical position and half-spacing (on a `768×960` canvas).
 - `--brow-y <px>`: eyebrow height.
@@ -51,6 +59,10 @@ python scripts/generate_iki_character.py \
 ---
 
 ## 3. Integrating into the App (for AI Agents or Developers)
+
+### ⚠️ In-app "Auto-Rig" is a lightweight preview, not this rig
+
+**Create character from image (Auto-Rig)** inside the app builds a deliberately minimal model: one static image layer, 3 expressions, no iris/gaze layer, no eyelids, no hair physics. It is fine for a quick preview but it is NOT the 2.5D rig described in this document. For a real companion with 16 emotions, live gaze and physics, always use the Python pipeline below.
 
 ### Option A — Quick Import (No Code Changes)
 1. Generate the `.iki` file with `scripts/generate_iki_character.py`.
@@ -73,9 +85,10 @@ The app **automatically scans** all `public/characters/<slug>/` subfolders at bu
      --voice chiara \
      --tagline-it "Breve descrizione in italiano" \
      --tagline-en "Short English tagline" \
+     --tagline-ja "短い日本語の説明" \
      --preview-out scratch/<slug>_preview.png
    ```
-3. Optionally customize `tagline.ja` and `systemPrompt` inside `public/characters/<slug>/character.json` (keeping the final `[selfie]` and `[emotion]` tag instructions).
+3. Optionally customize `systemPrompt` inside `public/characters/<slug>/character.json` (keeping the final `[selfie]` and `[emotion]` tag instructions). The script warns on stderr if `character.json` already exists, because regenerating overwrites any manual edits to the manifest.
 4. **Done!** No TypeScript files need editing: on the next `npm run dev` / `npm run build`, the character automatically appears in the **Character** preview grid with its voice, personality, boot portrait, selfie support, and offline PWA caching.
 
 ---
@@ -92,4 +105,6 @@ The app **automatically scans** all `public/characters/<slug>/` subfolders at bu
    npm run build
    ```
    *(On Windows PowerShell 5.1, chain with `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` instead of `&&`.)*
+   `npm test` now includes `src/character/__tests__/characterAssets.test.ts`, which verifies that every `public/characters/*/character.json` references real assets, has a valid slug-like id, and that its `.iki` parses with `@ikijs/format`.
+3. Watch the dev server / build console: `[character-roster]` warnings mean a folder was skipped (missing `character.json`, malformed JSON, missing model file or duplicate id). Fix those before considering the character done.
 3. Confirm `public/characters/<slug>/` contains only `<slug>.iki`, `portrait_rgba.webp`, and `character.json` (no `source.png` or debug layers).

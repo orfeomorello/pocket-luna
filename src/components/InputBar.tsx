@@ -281,8 +281,12 @@ export const InputBar = memo(function InputBar({
           rows={1}
           value={draft}
           inputMode={internalKeyboardActive ? 'none' : undefined}
+          spellcheck={!internalKeyboardActive}
+          autocomplete={internalKeyboardActive ? 'off' : undefined}
+          autocorrect={internalKeyboardActive ? 'off' : undefined}
+          autocapitalize={internalKeyboardActive ? 'off' : undefined}
           placeholder={t(language, 'input.placeholder')}
-          onPointerDown={() => {
+          onClick={() => {
             if (internalKeyboardActive) setInternalKeyboardOpen(true)
           }}
           onFocus={() => {

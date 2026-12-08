@@ -98,6 +98,22 @@ describe('Modular Companion Intent Registry', () => {
     await registry.runBeforeReply(pizzaMatches, actionsPizza)
     expect(actionsPizza.setScene).toHaveBeenCalledWith('pizzeria')
 
+    const newSceneCases = [
+      ['Andiamo alla stazione al tramonto!', 'station'],
+      ['Portami al luna park!', 'carnival'],
+      ['Andiamo in un giardino zen.', 'zen'],
+      ['Andiamo al museo d’arte.', 'museum'],
+      ['Andiamo in un jazz club.', 'jazz'],
+      ["Let's go to the train station", 'station'],
+      ['Changement de décor : 美術館に行こう', 'museum'],
+    ] as const
+    for (const [text, scene] of newSceneCases) {
+      const matches = registry.detect(text, BASE_CTX)
+      const actions = createMockActions()
+      await registry.runBeforeReply(matches, actions)
+      expect(actions.setScene).toHaveBeenCalledWith(scene)
+    }
+
     const trisMatches = registry.detect('Giochiamo a tris!', BASE_CTX)
     expect(trisMatches.map((m) => m.intent.id)).toContain('tic_tac_toe')
     const actionsTris = createMockActions()

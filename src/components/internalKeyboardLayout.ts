@@ -28,6 +28,51 @@ export interface TextEditResult {
   caret: number
 }
 
+export interface SelectionRange {
+  start: number
+  end: number
+}
+
+/** Clamps a selection to the current text length, keeping `end >= start`. */
+export function clampSelection(selection: SelectionRange, length: number): SelectionRange {
+  const start = Math.max(0, Math.min(selection.start, length))
+  const end = Math.max(start, Math.min(selection.end, length))
+  return { start, end }
+}
+
+/**
+ * Resolves the tracked caret after `textarea.value` was rewritten.
+ *
+ * For an edit made by our own keyboard, `tracked` is the exact caret we calculated and the
+ * DOM caret is transiently wrong (browsers move it to 0 or to the end when `value` is
+ * assigned programmatically): reading it back would send the NEXT edit to the start of the
+ * line. For external value changes the DOM caret is authoritative instead.
+ */
+export function resolveSelectionAfterValueChange(
+  tracked: SelectionRange,
+  domSelection: SelectionRange | null,
+  isSelfEdit: boolean,
+  length: number,
+): SelectionRange {
+  return clampSelection(isSelfEdit ? tracked : domSelection ?? tracked, length)
+}
+
+/**
+ * Resolves the selection to use immediately before applying a keyboard edit.
+ *
+ * When the textarea's DOM value matches our tracked value, its live `selectionStart` /
+ * `selectionEnd` reflects the user's latest tap, drag-handle move, or selection even if
+ * `selectionchange` / `click` arrived after `pointerup`. Otherwise fall back to `tracked`.
+ */
+export function resolveSelectionForEdit(
+  tracked: SelectionRange,
+  domSelection: SelectionRange | null,
+  domValueMatches: boolean,
+  length: number,
+): SelectionRange {
+  return clampSelection(domValueMatches && domSelection ? domSelection : tracked, length)
+}
+
 const LETTER_ALTERNATES: Record<string, string[]> = {
   a: ['à', 'á', 'â', 'ä'],
   e: ['è', 'é', 'ê', 'ë'],

@@ -197,6 +197,9 @@ export function CharacterModal(props: CharacterModalProps) {
                 />
               </label>
             </div>
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '6px' }}>
+              {t(language, 'character.autoRigHint')}
+            </div>
           </div>
 
           <div class="row-wrap">

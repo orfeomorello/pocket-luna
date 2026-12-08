@@ -13,6 +13,8 @@ interface MessageBubbleProps {
   onTogglePlay: (messageId: string) => void
   onSeek: (messageId: string, seconds: number) => void
   onDelete: (messageId: string) => void
+  onRegenerate?: (messageId: string) => void
+  canRegenerate?: boolean
 }
 
 interface MenuPosition {
@@ -79,6 +81,8 @@ export const MessageBubble = memo(function MessageBubble({
   onTogglePlay,
   onSeek,
   onDelete,
+  onRegenerate,
+  canRegenerate = false,
 }: MessageBubbleProps) {
   const [previewIdx, setPreviewIdx] = useState<number | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -153,14 +157,16 @@ export const MessageBubble = memo(function MessageBubble({
       suppressTimerRef.current = null
     }, 650)
 
+    const itemCount = 2 + (canRegenerate && onRegenerate ? 1 : 0)
+    const menuHeight = itemCount * 42 + 12
     const rect = bubbleRef.current?.getBoundingClientRect()
     if (rect) {
-      const placement: 'above' | 'below' = rect.top > 116 ? 'above' : 'below'
+      const placement: 'above' | 'below' = rect.top > menuHeight + 24 ? 'above' : 'below'
       const rawTop = placement === 'above' ? rect.top - 8 : rect.bottom + 8
       const top =
         placement === 'below'
-          ? Math.min(rawTop, Math.max(12, window.innerHeight - 108))
-          : Math.max(108, rawTop)
+          ? Math.min(rawTop, Math.max(12, window.innerHeight - menuHeight - 12))
+          : Math.max(menuHeight + 12, rawTop)
       const rawLeft = message.role === 'user' ? rect.right - MENU_WIDTH : rect.left
       const maxLeft = Math.max(10, window.innerWidth - MENU_WIDTH - 10)
       const left = Math.max(10, Math.min(rawLeft, maxLeft))
@@ -184,7 +190,7 @@ export const MessageBubble = memo(function MessageBubble({
       // Ignore when Vibration API is unavailable
     }
     setMenuOpen(true)
-  }, [clearLongPress, message.role])
+  }, [canRegenerate, clearLongPress, message.role, onRegenerate])
 
   const handleImageClick = (idx: number) => {
     if (suppressClickRef.current) {
@@ -385,6 +391,32 @@ export const MessageBubble = memo(function MessageBubble({
               }}
               onClick={(e) => e.stopPropagation()}
             >
+              {canRegenerate && onRegenerate && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onRegenerate(message.id)
+                  }}
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M21 12a9 9 0 1 1-3-6.7" />
+                    <path d="M21 3v6h-6" />
+                  </svg>
+                  <span>{t(language, 'chat.regenerateMessage')}</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"

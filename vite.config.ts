@@ -25,38 +25,55 @@ function scanCharacterRoster(rootDir: string): unknown[] {
   if (!fs.existsSync(charsDir)) return []
 
   const entries: Array<Record<string, unknown>> = []
+  const seenIds = new Set<string>()
   for (const dirent of fs.readdirSync(charsDir, { withFileTypes: true })) {
     if (!dirent.isDirectory()) continue
     const slug = dirent.name
     const folder = path.join(charsDir, slug)
     const manifestPath = path.join(folder, 'character.json')
-    if (!fs.existsSync(manifestPath)) continue
-
-    try {
-      const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>
-      const modelFile =
-        typeof raw.modelFile === 'string' && raw.modelFile.trim()
-          ? raw.modelFile.trim()
-          : `${slug}.iki`
-      const portraitFile =
-        typeof raw.portraitFile === 'string' && raw.portraitFile.trim()
-          ? raw.portraitFile.trim()
-          : 'portrait_rgba.webp'
-
-      if (!fs.existsSync(path.join(folder, modelFile))) continue
-
-      const hasPortrait = fs.existsSync(path.join(folder, portraitFile))
-      entries.push({
-        ...raw,
-        id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `${slug}-default`,
-        slug,
-        name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : slug,
-        modelUrl: `/characters/${slug}/${modelFile}`,
-        portraitUrl: hasPortrait ? `/characters/${slug}/${portraitFile}` : null,
-      })
-    } catch {
-      // Ignore malformed character manifests
+    if (!fs.existsSync(manifestPath)) {
+      console.warn(`[character-roster] Skipped ${slug}/: missing character.json`)
+      continue
     }
+
+    let raw: Record<string, unknown>
+    try {
+      raw = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>
+    } catch {
+      console.warn(`[character-roster] Skipped ${slug}/: malformed character.json`)
+      continue
+    }
+
+    const modelFile =
+      typeof raw.modelFile === 'string' && raw.modelFile.trim()
+        ? raw.modelFile.trim()
+        : `${slug}.iki`
+    const portraitFile =
+      typeof raw.portraitFile === 'string' && raw.portraitFile.trim()
+        ? raw.portraitFile.trim()
+        : 'portrait_rgba.webp'
+
+    if (!fs.existsSync(path.join(folder, modelFile))) {
+      console.warn(`[character-roster] Skipped ${slug}/: model file ${modelFile} not found`)
+      continue
+    }
+
+    const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `${slug}-default`
+    if (seenIds.has(id)) {
+      console.warn(`[character-roster] Skipped ${slug}/: duplicate character id "${id}"`)
+      continue
+    }
+    seenIds.add(id)
+
+    const hasPortrait = fs.existsSync(path.join(folder, portraitFile))
+    entries.push({
+      ...raw,
+      id,
+      slug,
+      name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : slug,
+      modelUrl: `/characters/${slug}/${modelFile}`,
+      portraitUrl: hasPortrait ? `/characters/${slug}/${portraitFile}` : null,
+    })
   }
 
   entries.sort((a, b) => {
@@ -174,13 +191,24 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    rollupOptions: {
+    chunkSizeWarningLimit: 700,
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes('@huggingface/transformers')) {
-            return 'transformers'
-          }
-          return undefined
+        codeSplitting: {
+          groups: [
+            {
+              name: 'dexie',
+              test: /node_modules[\\/]dexie[\\/]/,
+            },
+            {
+              name: 'ikijs',
+              test: /node_modules[\\/]@ikijs[\\/]/,
+            },
+            {
+              name: 'preact',
+              test: /node_modules[\\/]preact[\\/]/,
+            },
+          ],
         },
       },
     },

@@ -144,6 +144,11 @@ const SCENE_OPTIONS = [
   { id: 'library' as StageSceneId, icon: '📚', i18nKey: 'stage.scene.library' },
   { id: 'rooftop' as StageSceneId, icon: '🌃', i18nKey: 'stage.scene.rooftop' },
   { id: 'pizzeria' as StageSceneId, icon: '🍕', i18nKey: 'stage.scene.pizzeria' },
+  { id: 'station' as StageSceneId, icon: '🚉', i18nKey: 'stage.scene.station' },
+  { id: 'carnival' as StageSceneId, icon: '🎡', i18nKey: 'stage.scene.carnival' },
+  { id: 'zen' as StageSceneId, icon: '⛩️', i18nKey: 'stage.scene.zen' },
+  { id: 'museum' as StageSceneId, icon: '🖼️', i18nKey: 'stage.scene.museum' },
+  { id: 'jazz' as StageSceneId, icon: '🎷', i18nKey: 'stage.scene.jazz' },
   { id: 'neutral' as StageSceneId, icon: '⬜', i18nKey: 'stage.scene.neutral' },
 ] as const
 
