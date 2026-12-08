@@ -455,17 +455,10 @@ export class LlmController {
 
   async disposeCache(): Promise<void> {
     if (this.mode === 'api' || !this.worker) return
-    const requestId = crypto.randomUUID()
-    await new Promise<void>((resolve, reject) => {
-      this.pending.set(requestId, {
-        resolve: () => resolve(),
-        reject,
-      })
-      this.worker!.postMessage({
-        type: 'dispose_cache',
-        requestId,
-      } satisfies LlmWorkerInbound)
-    })
+    this.worker.postMessage({
+      type: 'dispose_cache',
+      requestId: crypto.randomUUID(),
+    } satisfies LlmWorkerInbound)
   }
 
   async sleep(opts?: { immediate?: boolean }): Promise<void> {

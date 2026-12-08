@@ -311,6 +311,7 @@ export class MemoryBank {
     messages: Message[],
     llmBridge?: LlmBridge | null,
     customExtractionPrompt?: string,
+    isCurrent?: () => boolean,
   ): Promise<MemoryFact[]> {
     const userMessages = messages.filter((m) => m.role === 'user')
     const ruleFacts: Partial<MemoryFact>[] = []
@@ -340,14 +341,18 @@ export class MemoryBank {
     }
 
     const existing = await this.list()
+    if (isCurrent && !isCurrent()) return this.getActive()
     const merged = consolidate(incoming, existing, Date.now(), this.maxFacts)
+    let persisted = false
     await this.db.transaction('rw', this.db.memory_facts, async () => {
+      if (isCurrent && !isCurrent()) return
       await this.db.memory_facts.clear()
       if (merged.length > 0) {
         await this.db.memory_facts.bulkPut(merged)
       }
+      persisted = true
     })
-    return merged.filter((f) => f.status === 'active')
+    return persisted ? merged.filter((f) => f.status === 'active') : this.getActive()
   }
 
   async addManual(input: { category: FactCategory; key: string; value: string; pinned?: boolean }): Promise<MemoryFact> {

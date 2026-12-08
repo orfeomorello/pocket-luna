@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { t, type Language } from '../utils/i18n'
 
 interface VoiceRecorderProps {
+  resetKey?: number
   visible: boolean
   disabled: boolean
   language: Language
@@ -19,6 +20,7 @@ function formatTimer(sec: number): string {
 }
 
 export const VoiceRecorder = memo(function VoiceRecorder({
+  resetKey = 0,
   visible,
   disabled,
   language,
@@ -32,6 +34,17 @@ export const VoiceRecorder = memo(function VoiceRecorder({
   const chunksRef = useRef<BlobPart[]>([])
   const startedAtRef = useRef<number>(0)
   const cancelledRef = useRef<boolean>(false)
+
+  useEffect(() => {
+    cancelledRef.current = true
+    chunksRef.current = []
+    const recorder = recorderRef.current
+    recorderRef.current = null
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop()
+    }
+    setRecording(false)
+  }, [resetKey])
 
   useEffect(() => {
     onRecordingChange?.(recording)

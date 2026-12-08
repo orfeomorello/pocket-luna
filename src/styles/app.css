@@ -770,6 +770,138 @@ select:focus-visible {
   border-color: transparent;
 }
 
+.scene-browser {
+  width: min(320px, calc(100vw - 24px));
+  padding: 12px;
+  max-height: min(340px, 35dvh);
+}
+
+.scene-category-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.scene-category-card {
+  position: relative;
+  display: flex;
+  min-height: 76px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+
+.scene-category-card:last-child {
+  grid-column: 1 / -1;
+}
+
+.scene-category-card:hover {
+  background: var(--bg-pill-hover);
+  border-color: var(--accent);
+}
+
+.scene-category-card:active {
+  transform: scale(0.98);
+}
+
+.scene-category-icon {
+  font-size: 1.35rem;
+  line-height: 1;
+}
+
+.scene-category-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.scene-category-count {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  min-width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.scene-browser-back {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 7px;
+  margin: -6px -6px 6px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.scene-browser-back:hover {
+  background: var(--bg-pill-hover);
+}
+
+.scene-control-section {
+  margin-top: 10px;
+}
+
+@media (pointer: coarse) {
+  .scene-chip {
+    min-height: 44px;
+    padding: 8px 10px;
+  }
+
+  .scene-browser-back {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 600px) and (max-height: 650px) {
+  .scene-browser {
+    max-height: min(300px, 29dvh);
+  }
+
+  .scene-category-grid {
+    gap: 6px;
+  }
+
+  .scene-category-card {
+    min-height: 56px;
+    gap: 2px;
+    padding: 10px;
+  }
+
+  .scene-category-icon {
+    font-size: 1.1rem;
+  }
+
+  .scene-category-label {
+    font-size: 0.72rem;
+  }
+}
+
 .emotion-chip {
   padding: 4px 10px;
   border-radius: 999px;

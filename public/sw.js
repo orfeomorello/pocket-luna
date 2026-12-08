@@ -1,40 +1,33 @@
-const CACHE_NAME = 'offline-ai-companion-shell-v6'
-const APP_SHELL = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest',
-  '/icons/icon-192.svg',
-  '/icons/icon-512.svg',
-  '/characters/luna/portrait_rgba.webp',
-  '/characters/luna/luna.iki',
-  '/scenes/cafe.webp',
-  '/scenes/room.webp',
-  '/scenes/sakura.webp',
-  '/scenes/beach.webp',
-  '/scenes/library.webp',
-  '/scenes/rooftop.webp',
-  '/scenes/pizzeria.webp',
-  '/music/tears-in-the-rain.opus',
-]
+const CACHE_NAME = 'offline-ai-companion-shell-v7'
+const APP_SHELL = __APP_PRECACHE_MANIFEST__
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).catch(() => undefined),
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(APP_SHELL.filter((url) => !url.endsWith('.wasm'))))
+      .then(() => self.skipWaiting()),
   )
-  self.skipWaiting()
 })
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
+    (async () => {
+      const keys = await caches.keys()
+      await Promise.all(
         keys
           .filter((key) => key.startsWith('offline-ai-companion-shell-') && key !== CACHE_NAME)
           .map((key) => caches.delete(key)),
-      ),
-    ),
+      )
+      await self.clients.claim()
+
+      const runtimeAssets = APP_SHELL.filter((url) => url.endsWith('.wasm'))
+      if (runtimeAssets.length > 0) {
+        const cache = await caches.open(CACHE_NAME)
+        await Promise.allSettled(runtimeAssets.map((url) => cache.add(url)))
+      }
+    })(),
   )
-  self.clients.claim()
 })
 
 self.addEventListener('fetch', (event) => {
@@ -55,7 +48,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches
         .open('pocket-luna-music-v1')
-        .then((cache) => cache.match(req))
+        .then((cache) => cache.match(req, { ignoreVary: true }))
         .then((cached) => cached || fetch(req)),
     )
     return
@@ -75,7 +68,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    caches.match(req).then((cached) => {
+    caches.match(req, { ignoreVary: true }).then((cached) => {
       if (cached) return cached
       return fetch(req).then((res) => {
         if (res.ok && res.type === 'basic') {

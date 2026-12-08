@@ -82,7 +82,8 @@ export function selectBestSystemVoice<T extends SpeechVoiceLike>(
   language: Language = 'it',
 ): T | null {
   const langPrefix = language === 'en' ? 'en' : language === 'ja' ? 'ja' : 'it'
-  const matching = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix))
+  const availableVoices = voices.filter((voice) => voice.localService !== false)
+  const matching = availableVoices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix))
   if (matching.length === 0) return null
 
   const targetHints = voiceId === 'lorenzo' ? MALE_VOICE_HINTS : FEMALE_VOICE_HINTS
@@ -225,6 +226,9 @@ export class WebSpeechTtsEngine {
       const chosen = selectBestSystemVoice(voices, opts.voice, lang)
       if (chosen) {
         utter.voice = chosen
+      } else if (voices.length > 0) {
+        finish({ spokenLive: false })
+        return
       }
 
       let phase = 0

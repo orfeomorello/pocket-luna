@@ -140,6 +140,7 @@ export class RollingSummaryManager {
     /** Compress the provided `overflowMessages` immediately even if below message/token trigger counts (e.g. 75% budget compaction). */
     forceCompress?: boolean
     onMessagesArchived?: (ids: string[]) => void
+    isCurrent?: () => boolean
   }): Promise<SummaryRecord | null> {
     const {
       conversationId,
@@ -149,6 +150,7 @@ export class RollingSummaryManager {
       forceRebuild,
       forceCompress,
       onMessagesArchived,
+      isCurrent,
     } = params
     const unarchived = overflowMessages.filter((m) => m.role !== 'system' && !m.archived)
 
@@ -207,6 +209,7 @@ export class RollingSummaryManager {
     const template = customSummaryPrompt?.trim() || ROLLING_SUMMARY_PROMPT
     const prompt = template.replace('{testo}', lines.join('\n'))
     const rawSummary = await llmBridge.summarize(boundedSources, prompt)
+    if (isCurrent && !isCurrent()) return null
     const cleaned = cleanSummaryOutput(rawSummary, this.tokenCounter, this.maxTokens)
 
     if (!cleaned) {
@@ -224,12 +227,16 @@ export class RollingSummaryManager {
     }
 
     const idsToArchive = unarchived.map((m) => m.id)
+    let persisted = false
     await this.db.transaction('rw', [this.db.summaries, this.db.messages], async () => {
+      if (isCurrent && !isCurrent()) return
       await this.db.summaries.put(record)
       if (idsToArchive.length > 0) {
         await this.db.messages.where('id').anyOf(idsToArchive).modify({ archived: true })
       }
+      persisted = true
     })
+    if (!persisted) return null
     if (idsToArchive.length > 0) {
       onMessagesArchived?.(idsToArchive)
     }

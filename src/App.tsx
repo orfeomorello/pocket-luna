@@ -148,6 +148,9 @@ export function App() {
   const [characters, setCharacters] = useState<DbCharacter[]>([])
   const [activeCharacter, setActiveCharacter] = useState<DbCharacter | null>(null)
   const [conversationId, setConversationId] = useState<string>('')
+  const conversationIdRef = useRef<string>('')
+  const chatSessionRef = useRef(0)
+  const [chatResetKey, setChatResetKey] = useState(0)
   const [isAnonymousChat, setIsAnonymousChat] = useState(false)
   const [messages, setMessages] = useState<DbMessage[]>([])
   const messagesRef = useRef<DbMessage[]>(messages)
@@ -538,7 +541,11 @@ export function App() {
       }
       if (!isAnonymousChat) {
         await db.messages.put(full)
+        if (convId !== conversationIdRef.current) {
+          await db.messages.delete(full.id)
+        }
       }
+      if (convId !== conversationIdRef.current) return full
       setMessages((prev) => {
         const next = [...prev, full]
         messagesRef.current = next
@@ -1048,6 +1055,7 @@ export function App() {
       if (!conv) {
         conv = await startNewConversation(db, active?.id ?? 'luna-default', 'Chat con Luna')
       }
+      conversationIdRef.current = conv.id
       setConversationId(conv.id)
 
       const existingMessages = await db.messages
@@ -1441,6 +1449,10 @@ export function App() {
       const images = opts?.images && opts.images.length > 0 ? opts.images : undefined
       const audioPcm16k = opts?.audioPcm16k
       if ((!trimmed && !images && !audioPcm16k) || !conversationId || !activeCharacter) return
+      const session = chatSessionRef.current
+      const targetConversationId = conversationId
+      const isCurrentSession = () =>
+        chatSessionRef.current === session && conversationIdRef.current === targetConversationId
 
       const effectiveText =
         trimmed ||
@@ -1471,9 +1483,11 @@ export function App() {
         })
         userMessageId = savedUser.id
       }
+      if (!isCurrentSession()) return
 
       if (!isAnonymousChat) {
-        await db.conversations.update(conversationId, { updatedAt: Date.now() })
+        await db.conversations.update(targetConversationId, { updatedAt: Date.now() })
+        if (!isCurrentSession()) return
       }
 
       let effectiveScene = currentPrefs.stageScene
@@ -1483,52 +1497,81 @@ export function App() {
 
       const intentActions: IntentExecutionActions = {
         setScene: (scene) => {
+          if (!isCurrentSession()) return
           effectiveScene = scene
           handleUpdatePrefs({ stageScene: scene })
         },
         setTimeOfDay: (timeOfDay) => {
+          if (!isCurrentSession()) return
           effectiveTimeOfDay = timeOfDay
           handleUpdatePrefs({ stageTimeOfDay: timeOfDay })
         },
         setWeather: (weather) => {
+          if (!isCurrentSession()) return
           effectiveWeather = weather
           handleUpdatePrefs({ stageWeather: weather })
         },
         setAmbientSound: (sound) => {
+          if (!isCurrentSession()) return
           handleUpdatePrefs({ ambientSound: sound })
         },
         playMusic: () => {
+          if (!isCurrentSession()) return
           void musicActions.play()
         },
         pauseMusic: () => {
+          if (!isCurrentSession()) return
           musicActions.pause()
         },
         nextMusicTrack: () => {
+          if (!isCurrentSession()) return
           void musicActions.next()
         },
         previousMusicTrack: () => {
+          if (!isCurrentSession()) return
           void musicActions.previous()
         },
         playMusicTrack: (trackId) => {
+          if (!isCurrentSession()) return
           void musicActions.play(trackId)
         },
-        startFocusTimer,
-        stopFocusTimer,
-        openTicTacToe,
-        closeTicTacToe,
+        startFocusTimer: (durationSec, label) => {
+          if (!isCurrentSession()) return
+          startFocusTimer(durationSec, label)
+        },
+        stopFocusTimer: () => {
+          if (!isCurrentSession()) return
+          stopFocusTimer()
+        },
+        openTicTacToe: () => {
+          if (!isCurrentSession()) return
+          openTicTacToe()
+        },
+        closeTicTacToe: () => {
+          if (!isCurrentSession()) return
+          closeTicTacToe()
+        },
         setVoiceReplyMode: (mode) => {
+          if (!isCurrentSession()) return
           effectiveVoiceReplyMode = mode
           handleUpdatePrefs({ voiceReplyMode: mode })
         },
         saveMemoryFact: async (key, value) => {
-          if (isAnonymousChat) return
+          if (!isCurrentSession() || isAnonymousChat) return
           await memoryBankRef.current!.addManual({ category: 'preference', key, value })
+          if (!isCurrentSession()) return
           setFacts(await memoryBankRef.current!.getActive())
+          if (!isCurrentSession()) return
           await assemblerRef.current!.invalidate()
         },
-        addBondPoints,
+        addBondPoints: (points) => {
+          if (!isCurrentSession()) return
+          addBondPoints(points)
+        },
         scheduleSleepAfterReply: () => {
+          if (!isCurrentSession()) return
           scheduleDeferredBackgroundAi(async () => {
+            if (!isCurrentSession()) return
             await sleepModel()
           }, 3500)
         },
@@ -1545,6 +1588,7 @@ export function App() {
 
       if (matchedIntents.length > 0) {
         await intentRegistryRef.current!.runBeforeReply(matchedIntents, intentActions)
+        if (!isCurrentSession()) return
       }
 
       const selfieMatch = matchedIntents.find((m) => m.intent.id === 'selfie')
@@ -1573,8 +1617,10 @@ export function App() {
           isVoiceMessage: shouldReplyAsVoice,
           emotion: directReply.emotion,
         })
+        if (!isCurrentSession()) return
         if (shouldReplyAsVoice) {
           await prepareVoiceReplyBubble(saved, directReply.text, currentPrefs.autoPlayVoiceReplies)
+          if (!isCurrentSession()) return
         }
         setStatus('ready')
         if (matchedIntents.length > 0) {
@@ -1586,7 +1632,7 @@ export function App() {
       // Auto-wake from background sleep before generating a reply
       if (!llmRef.current?.isReady() && isModelSleepingRef.current) {
         const woke = await wakeModel()
-        if (!woke) return
+        if (!woke || !isCurrentSession()) return
       }
 
       // Degraded mode fallback if LLM is not loaded (still supports real in-chat selfies!)
@@ -1602,6 +1648,7 @@ export function App() {
             scene: effectiveScene,
             timeOfDay: resolveTimeOfDay(effectiveTimeOfDay),
           })
+          if (!isCurrentSession()) return
           const caption = buildSelfieFallbackCaption(currentPrefs.language, selfieEmotion)
           if (selfie) {
             setSelfieFlashSeq((n) => n + 1)
@@ -1618,6 +1665,7 @@ export function App() {
             imageName: selfie?.filename,
             emotion: selfieEmotion,
           })
+          if (!isCurrentSession()) return
           if (shouldReplyAsVoice) {
             await prepareVoiceReplyBubble(saved, caption, currentPrefs.autoPlayVoiceReplies)
           }
@@ -1639,6 +1687,7 @@ export function App() {
           isVoiceMessage: shouldReplyAsVoice,
           emotion: 'smile',
         })
+        if (!isCurrentSession()) return
         setEmotion('smile')
         if (shouldReplyAsVoice) {
           await prepareVoiceReplyBubble(saved, fallbackText, currentPrefs.autoPlayVoiceReplies)
@@ -1758,12 +1807,14 @@ export function App() {
         )}\n${formatBondContext(currentPrefs.language, currentPrefs.bondPoints)}`
         const useMemory = currentPrefs.memoryEnabled && !isAnonymousChat
         const currentFacts = useMemory ? await memoryBankRef.current!.getActive() : []
+        if (!isCurrentSession()) return
         const l1 = useMemory
           ? formatMemoryBank(currentFacts, tokenCounterRef.current!, 250)
           : ''
         const latestSummary = useCompression
-          ? await summaryMgrRef.current!.getLatestSummary(conversationId)
+          ? await summaryMgrRef.current!.getLatestSummary(targetConversationId)
           : null
+        if (!isCurrentSession()) return
         let l2 = latestSummary?.content ?? ''
 
         let assembled = await assemblerRef.current!.build({
@@ -1772,6 +1823,7 @@ export function App() {
           l2,
           messages: withIntentCue(contextMsgs),
         })
+        if (!isCurrentSession()) return
 
         // Google AI Edge Gallery-style threshold compression: ONLY when approaching the token limit (~75%)
         // and compression is enabled — runs cleanly before generation with visible status (never while typing!).
@@ -1790,6 +1842,7 @@ export function App() {
                 customSummaryPrompt: currentPrefs.customSummaryPrompt,
                 forceCompress: true,
                 onMessagesArchived: (ids) => {
+                  if (!isCurrentSession()) return
                   for (const id of ids) archivedIds.add(id)
                   setMessages((prev) => {
                     const next = prev.map((m) => (archivedIds.has(m.id) ? { ...m, archived: true } : m))
@@ -1797,8 +1850,10 @@ export function App() {
                     return next
                   })
                 },
+                isCurrent: isCurrentSession,
               })
               .catch(() => null)
+            if (!isCurrentSession()) return
             if (summary?.content) {
               l2 = summary.content
               if (archivedIds.size > 0) {
@@ -1812,6 +1867,7 @@ export function App() {
                 l2,
                 messages: withIntentCue(contextMsgs),
               })
+              if (!isCurrentSession()) return
             }
             setGenerationPhase('thinking')
           }
@@ -1833,6 +1889,7 @@ export function App() {
             topK: currentPrefs.topK,
             enableThinking: currentPrefs.thinkingEnabled,
             onToken: (partial) => {
+              if (!isCurrentSession()) return
               activeRequestIdRef.current = 'active'
               const cleanPartial = partial.replace(/\[(?:selfie|foto|photo|snap|pic)[^\]]*\]?/gi, '').trimEnd()
               streamingChannelRef.current!.set(cleanPartial)
@@ -1845,10 +1902,12 @@ export function App() {
           })
 
         let gen = await runGen()
+        if (!isCurrentSession()) return
         let normalized = normalizeResponse(gen.text, l0)
 
         if (normalized.needsRegenerate && !gen.aborted) {
           gen = await runGen()
+          if (!isCurrentSession()) return
           normalized = normalizeResponse(gen.text, l0)
         }
         activeRequestIdRef.current = null
@@ -1900,6 +1959,7 @@ export function App() {
             scene: effectiveScene,
             timeOfDay: resolvedTime,
           })
+          if (!isCurrentSession()) return
           if (selfieAttachment) {
             setSelfieFlashSeq((n) => n + 1)
           }
@@ -1924,6 +1984,7 @@ export function App() {
           imageName: selfieAttachment?.filename,
           emotion: replyEmotion,
         })
+        if (!isCurrentSession()) return
 
         if (shouldReplyAsVoice && !gen.aborted) {
           await prepareVoiceReplyBubble(
@@ -1931,6 +1992,7 @@ export function App() {
             finalText,
             currentPrefs.autoPlayVoiceReplies,
           )
+          if (!isCurrentSession()) return
         }
         if (!gen.aborted) {
           addBondPoints(shouldAttachSelfie ? 3 : 1)
@@ -1939,6 +2001,7 @@ export function App() {
 
         if (!gen.aborted && matchedIntents.length > 0) {
           await intentRegistryRef.current!.runAfterReply(matchedIntents, intentActions)
+          if (!isCurrentSession()) return
         }
 
         // Optional Memory Bank learning ONLY when user explicitly enabled Memory Bank
@@ -1952,23 +2015,28 @@ export function App() {
             // Regex-only fast fact extraction uses zero WebGPU — run immediately
             const latestUser = contextMsgs.filter((m) => m.role === 'user').slice(-1)
             void memoryBankRef.current!
-              .learnFromMessages(latestUser, null)
-              .then(setFacts)
+              .learnFromMessages(latestUser, null, undefined, isCurrentSession)
+              .then((updatedFacts) => {
+                if (isCurrentSession()) setFacts(updatedFacts)
+              })
               .catch(() => undefined)
           } else {
             const recentSnapshot = contextMsgs.slice(-MEMORY_REFRESH_EVERY)
             const customExtract = currentPrefs.customExtractionPrompt
             scheduleDeferredBackgroundAi(async () => {
+              if (!isCurrentSession()) return
               const updatedFacts = await memoryBankRef.current!.learnFromMessages(
                 recentSnapshot,
                 bridge,
                 customExtract,
+                isCurrentSession,
               )
-              setFacts(updatedFacts)
+              if (isCurrentSession()) setFacts(updatedFacts)
             })
           }
         }
       } catch (err) {
+        if (!isCurrentSession()) return
         streamingChannelRef.current!.set('')
         setIsGenerating(false)
         characterAdapter.setPerformanceMode?.(constrainedDevice ? 'eco' : 'full', {
@@ -1978,13 +2046,15 @@ export function App() {
         setStatus('ready')
         setGlobalError(err instanceof Error ? err.message : String(err))
       } finally {
-        if (activeRequestIdRef.current === 'active') {
-          activeRequestIdRef.current = null
-        }
-        setGenerationPhase('idle')
-        setIsGenerating(false)
-        if (llmRef.current?.isReady()) {
-          onboardingRef.current?.markLlmReady()
+        if (isCurrentSession()) {
+          if (activeRequestIdRef.current === 'active') {
+            activeRequestIdRef.current = null
+          }
+          setGenerationPhase('idle')
+          setIsGenerating(false)
+          if (llmRef.current?.isReady()) {
+            onboardingRef.current?.markLlmReady()
+          }
         }
       }
     },
@@ -2013,14 +2083,18 @@ export function App() {
 
   const handleSelectImages = useCallback(async (files: File[]) => {
     if (prefsRef.current.llmProvider === 'api') return
+    const session = chatSessionRef.current
     try {
       const remaining = MAX_IMAGES_PER_MESSAGE - pendingImages.length
       if (remaining <= 0) return
       const slice = files.slice(0, remaining)
       const prepared = await Promise.all(slice.map((f) => prepareImageAttachment(f)))
+      if (chatSessionRef.current !== session) return
       setPendingImages((prev) => [...prev, ...prepared].slice(0, MAX_IMAGES_PER_MESSAGE))
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : String(err))
+      if (chatSessionRef.current === session) {
+        setGlobalError(err instanceof Error ? err.message : String(err))
+      }
     }
   }, [pendingImages.length])
 
@@ -2041,6 +2115,10 @@ export function App() {
     async (blob: Blob, durationSec: number) => {
       if (prefsRef.current.llmProvider === 'api') return
       if (!conversationId || !activeCharacter) return
+      const session = chatSessionRef.current
+      const targetConversationId = conversationId
+      const isCurrentSession = () =>
+        chatSessionRef.current === session && conversationIdRef.current === targetConversationId
       setStatus('listening')
       let suspendedForAsr = false
       try {
@@ -2056,6 +2134,7 @@ export function App() {
         } catch {
           // Keep fallback waveform if browser cannot decode recorder mime
         }
+        if (!isCurrentSession()) return
 
         const blobId = crypto.randomUUID()
         if (isAnonymousChat) {
@@ -2068,6 +2147,10 @@ export function App() {
             blob,
             createdAt: Date.now(),
           })
+          if (!isCurrentSession()) {
+            await db.audioBlobs.delete(blobId)
+            return
+          }
         }
 
         const imgs = pendingImages
@@ -2094,6 +2177,7 @@ export function App() {
           imageDataUrls: imgs.length > 0 ? imgs.map((i) => i.thumbnailDataUrl) : undefined,
           imageNames: imgs.length > 0 ? imgs.map((i) => i.name) : undefined,
         })
+        if (!isCurrentSession()) return
 
         if (!canTranscribe || !audioPcm16k) {
           setStatus('ready')
@@ -2102,10 +2186,12 @@ export function App() {
 
         if (!llmRef.current?.isReady() && isModelSleepingRef.current) {
           const woke = await wakeModel()
+          if (!isCurrentSession()) return
           if (!woke) {
             if (!isAnonymousChat) {
               await db.messages.update(userVoiceMsg.id, { transcript: voicePlaceholder })
             }
+            if (!isCurrentSession()) return
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === userVoiceMsg.id ? { ...m, transcript: voicePlaceholder } : m,
@@ -2149,10 +2235,12 @@ export function App() {
             activeRequestIdRef.current = null
           }
         }
+        if (!isCurrentSession()) return
 
         const savedTranscript = transcribedText || voicePlaceholder
         if (!isAnonymousChat) {
           await db.messages.update(userVoiceMsg.id, { transcript: savedTranscript })
+          if (!isCurrentSession()) return
         }
         setMessages((prev) =>
           prev.map((m) => (m.id === userVoiceMsg.id ? { ...m, transcript: savedTranscript } : m)),
@@ -2191,6 +2279,7 @@ export function App() {
           })
         }
       } catch (err) {
+        if (!isCurrentSession()) return
         setGenerationPhase('idle')
         setIsGenerating(false)
         if (suspendedForAsr) {
@@ -2275,42 +2364,70 @@ export function App() {
     [prefs.speed, startSpeechPlayback],
   )
 
-  const handleNewChat = useCallback(async () => {
+  const resetChatContext = useCallback(async (): Promise<number | null> => {
+    const session = ++chatSessionRef.current
+    conversationIdRef.current = ''
+    activeRequestIdRef.current = null
+    llmRef.current?.abortActiveGeneration()
+    llmRef.current?.abortBackgroundTask()
+    cancelDeferredBackgroundAi()
     playbackRef.current?.stop()
+    stopSpeechPlayback()
     ephemeralAudioBlobsRef.current.clear()
+    streamingChannelRef.current!.set('')
+    setPendingImages([])
+    setExternalDraft(null)
+    setChatResetKey((key) => key + 1)
+    setIsRecordingVoice(false)
+    setIsUserTyping(false)
+    isUserTypingRef.current = false
+    lastTypingAtRef.current = 0
+    setMessages([])
+    messagesRef.current = []
+    setContextBudget(null)
+    setLastGenStats(null)
+    setGenerationPhase('idle')
+    setIsGenerating(false)
     await assemblerRef.current?.invalidate()
     setCacheEpoch(assemblerRef.current?.getEpoch() ?? 1)
-    if (llmRef.current?.isReady()) {
-      onboardingRef.current?.markLlmReady()
-    }
+    if (chatSessionRef.current !== session) return null
     await clearAllConversations(db)
+    return chatSessionRef.current === session ? session : null
+  }, [cancelDeferredBackgroundAi, stopSpeechPlayback])
+
+  const handleNewChat = useCallback(async () => {
+    const session = await resetChatContext()
+    if (session === null) return
     const conv = await startNewConversation(
       db,
       activeCharacter?.id ?? 'luna-default',
       `Chat ${new Date().toLocaleTimeString()}`,
     )
-    setIsAnonymousChat(false)
-    setConversationId(conv.id)
-    setMessages([])
-    setContextBudget(null)
-    setEmotion('smile')
-  }, [activeCharacter])
-
-  const handleNewAnonymousChat = useCallback(async () => {
-    playbackRef.current?.stop()
-    ephemeralAudioBlobsRef.current.clear()
-    await assemblerRef.current?.invalidate()
-    setCacheEpoch(assemblerRef.current?.getEpoch() ?? 1)
+    if (chatSessionRef.current !== session) {
+      await db.conversations.delete(conv.id)
+      return
+    }
     if (llmRef.current?.isReady()) {
       onboardingRef.current?.markLlmReady()
     }
-    await clearAllConversations(db)
-    setIsAnonymousChat(true)
-    setConversationId(`anon-${crypto.randomUUID()}`)
-    setMessages([])
-    setContextBudget(null)
+    setIsAnonymousChat(false)
+    conversationIdRef.current = conv.id
+    setConversationId(conv.id)
     setEmotion('smile')
-  }, [])
+  }, [activeCharacter, resetChatContext])
+
+  const handleNewAnonymousChat = useCallback(async () => {
+    const session = await resetChatContext()
+    if (session === null) return
+    if (llmRef.current?.isReady()) {
+      onboardingRef.current?.markLlmReady()
+    }
+    const anonId = `anon-${crypto.randomUUID()}`
+    setIsAnonymousChat(true)
+    conversationIdRef.current = anonId
+    setConversationId(anonId)
+    setEmotion('smile')
+  }, [resetChatContext])
 
   const handleManualCompressContext = useCallback(async () => {
     if (
@@ -2322,6 +2439,10 @@ export function App() {
       return
     }
     const currentPrefs = prefsRef.current
+    const session = chatSessionRef.current
+    const targetConversationId = conversationId
+    const isCurrentSession = () =>
+      chatSessionRef.current === session && conversationIdRef.current === targetConversationId
     const unarchived: Message[] = messagesRef.current
       .filter((m) => m.role !== 'system' && !m.isOnboarding && !m.archived)
       .map((m) => ({
@@ -2349,6 +2470,7 @@ export function App() {
         customSummaryPrompt: currentPrefs.customSummaryPrompt,
         forceCompress: true,
         onMessagesArchived: (ids) => {
+          if (!isCurrentSession()) return
           for (const id of ids) archivedIds.add(id)
           setMessages((prev) => {
             const next = prev.map((m) => (archivedIds.has(m.id) ? { ...m, archived: true } : m))
@@ -2356,9 +2478,12 @@ export function App() {
             return next
           })
         },
+        isCurrent: isCurrentSession,
       })
+      if (!isCurrentSession()) return
       if (summary?.content) {
         await assemblerRef.current!.invalidate()
+        if (!isCurrentSession()) return
         setCacheEpoch(assemblerRef.current!.getEpoch())
         setContextBudget((prev) => {
           if (!prev) return null
@@ -2378,8 +2503,11 @@ export function App() {
         })
       }
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : String(err))
+      if (isCurrentSession()) {
+        setGlobalError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
+      if (!isCurrentSession()) return
       if (activeRequestIdRef.current === 'compress') {
         activeRequestIdRef.current = null
       }
@@ -2645,6 +2773,7 @@ export function App() {
           )}
 
           <InputBar
+            resetKey={chatResetKey}
             externalDraft={externalDraft}
             pendingImages={pendingImagePreviews}
             onSelectImages={handleSelectImagesClick}
@@ -2894,13 +3023,18 @@ export function App() {
             }}
             onRebuildSummary={() => {
               if (!conversationId || !llmRef.current?.isReady()) return
+              const session = chatSessionRef.current
+              const targetConversationId = conversationId
               const bridge = new WorkerLlmBridge(llmRef.current!)
               void runBackgroundAiTask(async () => {
                 await summaryMgrRef.current!.refreshIfNeeded({
-                  conversationId,
+                  conversationId: targetConversationId,
                   overflowMessages: [],
                   llmBridge: bridge,
                   forceRebuild: true,
+                  isCurrent: () =>
+                    chatSessionRef.current === session &&
+                    conversationIdRef.current === targetConversationId,
                 })
               })
             }}

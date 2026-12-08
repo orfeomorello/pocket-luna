@@ -62,11 +62,15 @@ export async function inspectComponentsStatus(
 ): Promise<ComponentDescriptor[]> {
   const prefs = loadPreferences()
   const cachedFiles = await listCachedModelFiles()
+  const marker = prefs.modelCacheMarkers['gemma4-e2b']
+  const currentVersion = `${prefs.llmModelId}:${prefs.llmDtype}`
 
   const hasFile = (needle: string) =>
     cachedFiles.some((f) => f.key.toLowerCase().includes(needle.toLowerCase()))
 
-  const hasGemma4 = hasFile('decoder_model_merged_') && hasFile('embed_tokens_')
+  const hasGemma4 =
+    marker?.version === currentVersion &&
+    ['decoder_model_merged_', 'embed_tokens_', 'vision_encoder_', 'audio_encoder_', 'tokenizer'].every(hasFile)
 
   return BASE_COMPONENTS.map((base) => {
     const override = activeOverrides?.[base.id]
@@ -84,14 +88,11 @@ export async function inspectComponentsStatus(
     }
 
     if (base.id === 'gemma4-e2b') {
-      const marker = prefs.modelCacheMarkers['gemma4-e2b']
       if (hasGemma4) {
-        const updateAvail = marker && marker.version !== `${prefs.llmModelId}:${prefs.llmDtype}`
-        return {
-          ...base,
-          status: updateAvail ? 'update-available' : 'downloaded',
-          progress: 100,
-        }
+        return { ...base, status: 'downloaded', progress: 100 }
+      }
+      if (marker && marker.version !== currentVersion) {
+        return { ...base, status: 'update-available', progress: 0 }
       }
       return { ...base, status: 'not-downloaded', progress: 0 }
     }

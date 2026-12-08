@@ -86,6 +86,41 @@ describe('RollingSummaryManager', () => {
     expect(tc.countMessages(bounded)).toBeLessThanOrEqual(MAX_SUMMARY_SOURCE_TOKENS)
   })
 
+  it('does not persist a summary when the chat session changes during generation', async () => {
+    const testDb = new OfflineAICompanionDB(`test-rs-stale-${crypto.randomUUID()}`)
+    const tc = new TokenCounter()
+    const mgr = new RollingSummaryManager(testDb, tc)
+    const convId = 'conv-stale'
+    const msgs: Message[] = [
+      { id: 'stale-user', role: 'user', content: 'Vecchio contesto', createdAt: 1, archived: false },
+      { id: 'stale-assistant', role: 'assistant', content: 'Vecchia risposta', createdAt: 2, archived: false },
+    ]
+    await testDb.messages.bulkPut(msgs.map((m) => ({ ...m, conversationId: convId, archived: false })))
+    let current = true
+    const fakeBridge: LlmBridge = {
+      generate: async () => ({ text: 'ok', aborted: false }),
+      summarize: async () => {
+        current = false
+        return 'Riassunto della chat vecchia'
+      },
+      extractFacts: async () => '',
+      countTokens: (text) => tc.count(text),
+    }
+
+    const summary = await mgr.refreshIfNeeded({
+      conversationId: convId,
+      overflowMessages: msgs,
+      llmBridge: fakeBridge,
+      forceCompress: true,
+      isCurrent: () => current,
+    })
+
+    expect(summary).toBeNull()
+    expect(await testDb.summaries.count()).toBe(0)
+    expect((await testDb.messages.get('stale-user'))?.archived).toBe(false)
+    await testDb.delete()
+  })
+
   it('selectMessagesToCompress picks older unarchived turns aligned to a user boundary and supports forceCompress', async () => {
     const testDb = new OfflineAICompanionDB(`test-rs-compact-${crypto.randomUUID()}`)
     const tc = new TokenCounter()

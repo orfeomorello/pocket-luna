@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import preact from '@preact/preset-vite'
+import { writeOfflineManifest } from './scripts/offlineCache.ts'
 
 const VIRTUAL_ROSTER_ID = 'virtual:character-roster'
 const RESOLVED_ROSTER_ID = `\0${VIRTUAL_ROSTER_ID}`
@@ -149,8 +150,22 @@ export function optionalMusicPlugin(): Plugin {
   }
 }
 
+function offlineCachePlugin(): Plugin {
+  let outDir = 'dist'
+  return {
+    name: 'offline-cache-manifest',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir)
+    },
+    closeBundle() {
+      writeOfflineManifest(outDir)
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [preact(), characterRosterPlugin(), optionalMusicPlugin()],
+  plugins: [preact(), characterRosterPlugin(), optionalMusicPlugin(), offlineCachePlugin()],
   worker: {
     format: 'es',
   },

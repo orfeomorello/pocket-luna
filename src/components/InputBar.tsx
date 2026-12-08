@@ -17,6 +17,7 @@ export interface ExternalDraftValue {
 }
 
 interface InputBarProps {
+  resetKey?: number
   externalDraft?: ExternalDraftValue | null
   pendingImages: PendingImagePreview[]
   onSelectImages: (files: File[]) => void
@@ -38,6 +39,7 @@ interface InputBarProps {
 }
 
 export const InputBar = memo(function InputBar({
+  resetKey = 0,
   externalDraft = null,
   pendingImages,
   onSelectImages,
@@ -62,6 +64,14 @@ export const InputBar = memo(function InputBar({
   const wasTypingRef = useRef(false)
   const lastSeqRef = useRef<number>(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    setDraft('')
+    if (wasTypingRef.current) {
+      wasTypingRef.current = false
+      onTypingChange?.(false)
+    }
+  }, [resetKey, onTypingChange])
 
   useEffect(() => {
     if (!externalDraft || externalDraft.seq === lastSeqRef.current) return
@@ -189,6 +199,7 @@ export const InputBar = memo(function InputBar({
         />
 
         <VoiceRecorder
+          resetKey={resetKey}
           visible={micAvailable}
           disabled={isGenerating || !canInteract}
           language={language}

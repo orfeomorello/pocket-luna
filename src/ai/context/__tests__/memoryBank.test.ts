@@ -116,6 +116,19 @@ FATTO | categoria_inesistente | x | y
     expect(result.find((f) => f.id === 'b')?.status).toBe('active')
   })
 
+  it('does not learn facts from a stale chat session', async () => {
+    const testDb = new OfflineAICompanionDB(`test-mb-stale-${crypto.randomUUID()}`)
+    const bank = new MemoryBank(testDb)
+    await bank.learnFromMessages(
+      [{ id: 'stale', role: 'user', content: 'Mi chiamo Vecchio Contesto', createdAt: 1 }],
+      null,
+      undefined,
+      () => false,
+    )
+    expect(await bank.getActive()).toHaveLength(0)
+    await testDb.delete()
+  })
+
   it('persists, confirms, exports, imports, and clears facts in IndexedDB', async () => {
     const testDb = new OfflineAICompanionDB(`test-mb-${crypto.randomUUID()}`)
     const bank = new MemoryBank(testDb)
