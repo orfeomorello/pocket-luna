@@ -1,0 +1,18 @@
+{
+  "id": "stella-default",
+  "slug": "stella",
+  "name": "Stella",
+  "age": 22,
+  "order": 10,
+  "tagline": {
+    "it": "Dolce, riflessiva e sempre pronta ad ascoltarti",
+    "en": "Sweet, thoughtful, and always ready to listen",
+    "ja": "優しく思慮深く、いつもそっと寄り添う相棒"
+  },
+  "voice": "chiara",
+  "speed": 1.0,
+  "pitch": 1.0,
+  "rigVersion": "python-25d-anime-v6",
+  "modelFile": "stella.iki",
+  "portraitFile": "portrait_rgba.webp"
+}

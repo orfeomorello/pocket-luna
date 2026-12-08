@@ -57,6 +57,7 @@ def remove_background_floodfill(
     img: Image.Image,
     tolerance: float = 34.0,
     feather_radius: float = 1.2,
+    clear_hair_pockets: bool = False,
 ) -> Image.Image:
     """Remove exterior background connected to image borders, preserving interior whites."""
     rgba = np.array(img.convert("RGBA"), dtype=np.uint8)
@@ -90,6 +91,15 @@ def remove_background_floodfill(
             visited[y, w - 1] = True
             q.append((y, w - 1))
 
+    if clear_hair_pockets:
+        # Also seed enclosed pure-background pockets trapped between long hair and shoulders/arms,
+        # staying strictly outside the face/eyes and central clothing zone.
+        for y in range(int(h * 0.45), int(h * 0.80)):
+            for x in list(range(int(w * 0.14), int(w * 0.30))) + list(range(int(w * 0.70), int(w * 0.86))):
+                if is_bg_candidate[y, x] and not visited[y, x]:
+                    visited[y, x] = True
+                    q.append((y, x))
+
     while q:
         cy, cx = q.popleft()
         bg_mask[cy, cx] = True
@@ -97,6 +107,18 @@ def remove_background_floodfill(
             if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and is_bg_candidate[ny, nx]:
                 visited[ny, nx] = True
                 q.append((ny, nx))
+
+    # Merge any pre-existing transparency (e.g. cleared enclosed hair pockets) into bg_mask
+    # before defringing and feathering so inner edges have zero white halo on dark scenes.
+    bg_mask |= rgba[:, :, 3] < 20
+    dilated_bg = (
+        np.array(
+            Image.fromarray((bg_mask.astype(np.uint8) * 255), mode="L").filter(ImageFilter.MaxFilter(3)),
+            dtype=np.uint8,
+        )
+        > 0
+    )
+    bg_mask |= dilated_bg & (dist < tolerance * 1.8)
 
     alpha = np.where(bg_mask, 0, 255).astype(np.uint8)
     alpha_img = Image.fromarray(alpha, mode="L")
@@ -107,6 +129,7 @@ def remove_background_floodfill(
         alpha_arr = np.clip((alpha_arr - 20.0) * (255.0 / 235.0), 0, 255).astype(np.uint8)
     else:
         alpha_arr = alpha
+    alpha_arr = np.minimum(alpha_arr, rgba[:, :, 3])
 
     rgba[:, :, 3] = alpha_arr
     return Image.fromarray(rgba, mode="RGBA")
@@ -145,11 +168,12 @@ def fit_to_canvas(rgba_img: Image.Image, target_w: int = CANVAS_W, target_h: int
 def detect_face_landmarks(canvas: Image.Image) -> dict[str, int]:
     """
     Detect face center, eyes, brows, mouth, chin, and neck using skin-tone
-    segmentation and dark-lineart vertical/horizontal feature profiles.
+    segmentation, sclera-anchored iris localization, and anime facial geometry.
     """
     arr = np.array(canvas, dtype=np.float32)
     r, g, b, a = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2], arr[:, :, 3]
     lum = (r + g + b) / 3.0
+    sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
 
     ys, xs = np.where(a > 20)
     top_y = int(ys.min()) if len(ys) else 75
@@ -159,7 +183,7 @@ def detect_face_landmarks(canvas: Image.Image) -> dict[str, int]:
 
     # Warm anime skin mask in upper half of portrait
     is_skin = (a > 200) & (r > 195) & (g > 165) & (b > 140) & ((r - b) > 10)
-    upper_skin = is_skin[top_y : top_y + int(char_h * 0.48), :]
+    upper_skin = is_skin[top_y : top_y + int(char_h * 0.52), :]
     skin_ys, skin_xs = np.where(upper_skin)
     if len(skin_xs) > 200:
         cx = int(round(np.median(skin_xs)))
@@ -170,52 +194,91 @@ def detect_face_landmarks(canvas: Image.Image) -> dict[str, int]:
         face_bot = top_y + int(char_h * 0.40)
 
     face_h = max(100, face_bot - face_top)
+    cheek_band = is_skin[face_top + int(face_h * 0.35) : face_top + int(face_h * 0.68), :]
+    _, cxs = np.where(cheek_band)
+    face_w = int(np.percentile(cxs, 98) - np.percentile(cxs, 2)) if len(cxs) > 100 else 200
+    x_in = max(24, int(round(face_w * 0.14)))
+    x_out = min(115, max(76, int(round(face_w * 0.44))))
 
-    # 1. Detect eyes first (most reliable anchor on any front-facing anime portrait)
-    eye_search_a = face_top + int(face_h * 0.24)
+    # 1. Detect eyes: prefer sclera-anchored iris detection (works across small & large anime eyes),
+    #    falling back to symmetrical dark-band search when sclera is heavily tinted/shaded.
+    is_sclera = (a > 200) & (r > 215) & (g > 215) & (b > 215) & (sat < 22)
+    eye_search_a = face_top + int(face_h * 0.18)
     eye_search_b = face_top + int(face_h * 0.62)
-    best_eye_score = -1.0
-    eye_y = int(round(face_top + face_h * 0.42))
-    for y in range(eye_search_a, eye_search_b):
-        left_band = 255.0 - lum[y - 6 : y + 7, cx - 74 : cx - 34]
-        right_band = 255.0 - lum[y - 6 : y + 7, cx + 34 : cx + 74]
-        center_bright = float(lum[y - 3 : y + 4, cx - 14 : cx + 14].mean())
-        if center_bright < 185.0:
-            continue
-        score = float(left_band.mean() + right_band.mean())
-        if score > best_eye_score:
-            best_eye_score = score
-            eye_y = y
 
-    def find_iris_center(x_start: int, x_end: int) -> tuple[float, float]:
-        roi = lum[eye_y - 16 : eye_y + 22, x_start:x_end]
-        dark_w = np.clip(145.0 - roi, 0.0, 145.0)
-        dark_w[:4, :] *= 0.2
-        total = float(dark_w.sum())
-        if total < 10.0:
-            return ((x_start + x_end) / 2.0, float(eye_y))
-        yy, xx = np.mgrid[0 : roi.shape[0], 0 : roi.shape[1]]
-        icx = x_start + float((xx * dark_w).sum() / total)
-        icy = (eye_y - 16) + float((yy * dark_w).sum() / total)
-        return (icx, icy)
+    def find_eye_from_sclera(x_start: int, x_end: int) -> tuple[float, float] | None:
+        scl = is_sclera[eye_search_a:eye_search_b, x_start:x_end]
+        sy, sx = np.where(scl)
+        if len(sx) <= 30:
+            return None
+        ey_est = eye_search_a + float(np.median(sy))
+        ya = max(0, int(round(ey_est - 24)))
+        yb = min(CANVAS_H, int(round(ey_est + 24)))
+        xa = max(x_start, int(round(x_start + np.percentile(sx, 5) - 4)))
+        xb = min(x_end, int(round(x_start + np.percentile(sx, 95) + 4)))
+        roi_lum = lum[ya:yb, xa:xb]
+        roi_r = r[ya:yb, xa:xb]
+        roi_b = b[ya:yb, xa:xb]
+        roi_sat = sat[ya:yb, xa:xb]
+        is_warm = (roi_r > 195) & ((roi_r - roi_b) > 10)
+        weights = np.where(is_warm, 0.0, np.clip(185.0 - roi_lum, 0.0, 185.0) + roi_sat * 0.5)
+        weights[:5, :] *= 0.2
+        total = float(weights.sum())
+        if total < 20.0:
+            return None
+        yy, xx = np.mgrid[0 : roi_lum.shape[0], 0 : roi_lum.shape[1]]
+        return (xa + float((xx * weights).sum() / total), ya + float((yy * weights).sum() / total))
 
-    r_icx, r_icy = find_iris_center(cx - 76, cx - 30)
-    l_icx, l_icy = find_iris_center(cx + 30, cx + 76)
+    r_eye = find_eye_from_sclera(cx - x_out, cx - x_in)
+    l_eye = find_eye_from_sclera(cx + x_in, cx + x_out)
+
+    if r_eye is not None and l_eye is not None:
+        r_icx, r_icy = r_eye
+        l_icx, l_icy = l_eye
+    else:
+        best_eye_score = -1.0
+        eye_y = int(round(face_top + face_h * 0.42))
+        for y in range(eye_search_a, eye_search_b):
+            left_band = 255.0 - lum[y - 6 : y + 7, cx - x_out : cx - x_in]
+            right_band = 255.0 - lum[y - 6 : y + 7, cx + x_in : cx + x_out]
+            center_bright = float(lum[y - 3 : y + 4, cx - 14 : cx + 14].mean())
+            if center_bright < 185.0:
+                continue
+            score = float(left_band.mean() + right_band.mean())
+            if score > best_eye_score:
+                best_eye_score = score
+                eye_y = y
+
+        def find_iris_center(x_start: int, x_end: int) -> tuple[float, float]:
+            roi = lum[eye_y - 16 : eye_y + 22, x_start:x_end]
+            dark_w = np.clip(145.0 - roi, 0.0, 145.0)
+            dark_w[:4, :] *= 0.2
+            total = float(dark_w.sum())
+            if total < 10.0:
+                return ((x_start + x_end) / 2.0, float(eye_y))
+            yy, xx = np.mgrid[0 : roi.shape[0], 0 : roi.shape[1]]
+            icx = x_start + float((xx * dark_w).sum() / total)
+            icy = (eye_y - 16) + float((yy * dark_w).sum() / total)
+            return (icx, icy)
+
+        r_icx, r_icy = find_iris_center(cx - x_out, cx - x_in)
+        l_icx, l_icy = find_iris_center(cx + x_in, cx + x_out)
+
     cx = int(round((r_icx + l_icx) / 2.0))
-    eye_dx = max(44, min(68, int(round((l_icx - r_icx) / 2.0))))
+    eye_dx = max(44, min(86, int(round((l_icx - r_icx) / 2.0))))
     eye_y = int(round((r_icy + l_icy) / 2.0))
 
-    # 2. Detect chin strictly using eye_dx anime face geometry (1.85..2.50 * eye_dx below eye_y)
-    chin_a = min(CANVAS_H - 20, eye_y + int(round(eye_dx * 1.85)))
-    chin_b = min(CANVAS_H - 12, eye_y + int(round(eye_dx * 2.50)))
+    # 2. Detect chin strictly using eye_dx anime face geometry (1.90..2.55 * eye_dx below eye_y)
+    chin_a = min(CANVAS_H - 20, eye_y + int(round(eye_dx * 1.90)))
+    chin_b = min(CANVAS_H - 12, eye_y + int(round(eye_dx * 2.55)))
     chin_band = lum[chin_a:chin_b, cx - 8 : cx + 8].min(axis=1)
-    chin_y = chin_a + int(np.argmin(chin_band)) if len(chin_band) > 0 else eye_y + int(round(eye_dx * 2.15))
-    neck_y = min(CANVAS_H - 10, chin_y + 7)
+    chin_y = chin_a + int(np.argmin(chin_band)) if len(chin_band) > 0 else eye_y + int(round(eye_dx * 2.20))
+    neck_y = min(CANVAS_H - 10, chin_y + 10)
 
-    # 3. Detect mouth strictly below the nose and above the chin (56%..74% of eye_y -> chin_y)
-    mouth_search_a = eye_y + int((chin_y - eye_y) * 0.56)
-    mouth_search_b = eye_y + int((chin_y - eye_y) * 0.74)
-    best_mouth_y = eye_y + int((chin_y - eye_y) * 0.64)
+    # 3. Detect mouth strictly below the nose and above the chin (55%..72% of eye_y -> chin_y)
+    mouth_search_a = eye_y + int((chin_y - eye_y) * 0.55)
+    mouth_search_b = eye_y + int((chin_y - eye_y) * 0.72)
+    best_mouth_y = eye_y + int((chin_y - eye_y) * 0.63)
     best_mouth_dark = 0.0
     for y in range(mouth_search_a, max(mouth_search_a + 1, mouth_search_b)):
         row_dark = float((255.0 - lum[y - 1 : y + 2, cx - 18 : cx + 18]).mean())
@@ -224,10 +287,10 @@ def detect_face_landmarks(canvas: Image.Image) -> dict[str, int]:
             best_mouth_y = y
     mouth_y = best_mouth_y
 
-    # 4. Detect brows: thin dark arch strictly 0.62..0.90 * eye_dx above eye_y
-    brow_a = max(top_y + 30, eye_y - int(round(eye_dx * 0.90)))
+    # 4. Detect brows: thin dark arch strictly 0.62..0.96 * eye_dx above eye_y
+    brow_a = max(top_y + 30, eye_y - int(round(eye_dx * 0.96)))
     brow_b = max(top_y + 32, eye_y - int(round(eye_dx * 0.62)))
-    brow_y = eye_y - int(round(eye_dx * 0.76))
+    brow_y = eye_y - int(round(eye_dx * 0.80))
     best_brow_score = -1.0
     for y in range(brow_a, brow_b):
         stroke = float((255.0 - lum[y - 2 : y + 3, cx - eye_dx - 16 : cx - eye_dx + 16]).mean())
@@ -319,13 +382,15 @@ def extract_mouth_neutral_and_inpaint(
     y0 = mouth_y - ph // 2
     before = head_arr[y0 : y0 + ph, x0 : x0 + pw].copy()
 
-    # Wide ellipse fully covers anime smile corners (cx ± 28px)
-    inpaint_elliptical_skin(head_arr, cx, mouth_y, rx=30, ry=13, ring_pad=6)
+    # Wide ellipse fully covers anime smile corners & lower-lip shadow
+    rx = max(30, pw // 2 - 4)
+    ry = max(13, ph // 2 - 5)
+    inpaint_elliptical_skin(head_arr, cx, mouth_y, rx=rx, ry=ry, ring_pad=6)
     after = head_arr[y0 : y0 + ph, x0 : x0 + pw]
 
     diff = np.linalg.norm(before[:, :, :3] - after[:, :, :3], axis=2)
     yy, xx = np.mgrid[0:ph, 0:pw]
-    ell = np.hypot((xx - pw / 2.0) / 30.0, (yy - ph / 2.0) / 13.0)
+    ell = np.hypot((xx - pw / 2.0) / float(rx), (yy - ph / 2.0) / float(ry))
     radial = np.clip((1.1 - ell) / 0.25, 0.0, 1.0)
     alpha = np.clip((diff - 5.0) * 7.0, 0.0, 255.0) * radial
 
@@ -418,16 +483,18 @@ def extract_eye_components(
     patch_lum = patch_rgb.mean(axis=2)
 
     # 1. Almond sclera mask centered cleanly on the eye opening
+    mx = max(7, int(round(pw * 9 / 76)))
+    my = max(6, int(round(ph * 8 / 44)))
     s_mask = Image.new("L", (pw, ph), 0)
     mdraw = ImageDraw.Draw(s_mask)
-    mdraw.ellipse((9, 8, pw - 9, ph - 8), fill=255)
+    mdraw.ellipse((mx, my, pw - mx, ph - my), fill=255)
     s_mask_soft = s_mask.filter(ImageFilter.GaussianBlur(radius=1.0))
     s_alpha_norm = np.array(s_mask_soft, dtype=np.float32) / 255.0
 
     # Shaded anime sclera (soft cool shadow right under upper lash -> pure white below)
     s_arr = np.zeros((ph, pw, 4), dtype=np.uint8)
     for r_i in range(ph):
-        t = np.clip((r_i - 8) / max(1.0, float(ph - 16)), 0.0, 1.0)
+        t = np.clip((r_i - my) / max(1.0, float(ph - 2 * my)), 0.0, 1.0)
         s_arr[r_i, :, :3] = (
             int(round(224 + 30 * t)),
             int(round(220 + 34 * t)),
@@ -439,8 +506,10 @@ def extract_eye_components(
     # 2. Extract ACTUAL artist-drawn iris centered in the eye
     iris_cx = pw / 2.0
     iris_cy = ph / 2.0 + 0.5
+    iris_rx = pw * (18.0 / 76.0)
+    iris_ry = ph * (15.0 / 44.0)
     yy, xx = np.mgrid[0:ph, 0:pw]
-    dist_iris = np.hypot((xx - iris_cx) / 18.0, (yy - iris_cy) / 15.0)
+    dist_iris = np.hypot((xx - iris_cx) / iris_rx, (yy - iris_cy) / iris_ry)
     iris_alpha = np.clip((1.04 - dist_iris) / 0.14, 0.0, 1.0)
     rim_fade = np.where((dist_iris > 0.84) & (patch_lum > 220.0), 0.0, 1.0)
     final_iris_alpha = iris_alpha * s_alpha_norm * rim_fade
@@ -452,7 +521,9 @@ def extract_eye_components(
 
     # 3. Extract upper/lower lash frame (strictly inside eye contour, never grabbing outer hair!)
     eye_outer = np.hypot((xx - pw / 2.0) / (pw * 0.45), (yy - ph / 2.0) / (ph * 0.44)) <= 1.0
-    lash_zone = (yy <= iris_cy - 8.5) | (yy >= iris_cy + 11.5) | (dist_iris >= 0.96)
+    lash_top_off = ph * (8.5 / 44.0)
+    lash_bot_off = ph * (11.5 / 44.0)
+    lash_zone = (yy <= iris_cy - lash_top_off) | (yy >= iris_cy + lash_bot_off) | (dist_iris >= 0.96)
     is_lash = eye_outer & lash_zone & (patch_lum < 145.0) & (patch[:, :, 3] > 180)
     lash_mask_img = Image.fromarray((is_lash.astype(np.uint8) * 255), mode="L").filter(
         ImageFilter.GaussianBlur(radius=0.55)
@@ -473,14 +544,14 @@ def extract_eye_components(
     )
     cover_w = np.array(cover_dilated, dtype=np.float32) / 255.0
 
-    # Sample local eyelid skin smoothly from just below the eye opening
+    # Sample local warm cheek skin strictly below the eye opening (never bluish sclera/iris!)
     top_skin = np.array(skin_rgb, dtype=np.float32)
-    bot_strip = head_arr[min(CANVAS_H - 1, y0 + ph - 2) : min(CANVAS_H, y0 + ph + 6), x0 + 16 : x0 + pw - 16, :3]
+    bot_strip = head_arr[min(CANVAS_H - 1, y0 + ph) : min(CANVAS_H, y0 + ph + 10), x0 + mx : x0 + pw - mx, :3]
     if bot_strip.size > 0:
         b_flat = bot_strip.reshape(-1, 3)
-        b_bright = b_flat[b_flat.mean(axis=1) > 190.0]
-        if len(b_bright) > 10:
-            top_skin = np.median(b_bright, axis=0)
+        b_warm = b_flat[(b_flat[:, 0] > 190.0) & (b_flat[:, 1] > 155.0) & ((b_flat[:, 0] - b_flat[:, 2]) > 8.0)]
+        if len(b_warm) > 10:
+            top_skin = np.median(b_warm, axis=0)
 
     # Keep cover strictly inside the eye outer ellipse so bangs/side hair stay 100% untouched
     outer_soft = np.clip((1.06 - np.hypot((xx - pw / 2.0) / (pw * 0.46), (yy - ph / 2.0) / (ph * 0.45))) / 0.18, 0.0, 1.0)
@@ -491,18 +562,20 @@ def extract_eye_components(
 
     # 5. Build razor-clean closed eyelid & happy ^^ smile eyelid (pure lineart over clean skin — NO halo!)
     def make_lid(happy_arch: bool) -> Image.Image:
-        hi = Image.new("RGBA", (pw * 4, ph * 4), (0, 0, 0, 0))
+        hi_w, hi_h = pw * 4, ph * 4
+        hi = Image.new("RGBA", (hi_w, hi_h), (0, 0, 0, 0))
         hd = ImageDraw.Draw(hi)
         lash_dark = (44, 28, 32, 255)
         lash_soft = (112, 78, 82, 175)
+        pad_x = int(round(hi_w * (44.0 / 304.0)))
         if happy_arch:
             # Crisp Japanese anime laughing / winking upward arch (⌒)
-            hd.arc((44, 48, pw * 4 - 44, ph * 4 + 34), start=202, end=338, fill=lash_dark, width=18)
-            hd.arc((42, 40, pw * 4 - 42, ph * 4 + 26), start=208, end=332, fill=lash_soft, width=7)
+            hd.arc((pad_x, int(round(hi_h * 0.27)), hi_w - pad_x, int(round(hi_h * 1.19))), start=202, end=338, fill=lash_dark, width=18)
+            hd.arc((pad_x - 2, int(round(hi_h * 0.23)), hi_w - pad_x + 2, int(round(hi_h * 1.15))), start=208, end=332, fill=lash_soft, width=7)
         else:
             # Calm anime resting closed eyelid (◡) with subtle double-lid crease above
-            hd.arc((44, 24, pw * 4 - 44, ph * 4 - 30), start=18, end=162, fill=lash_dark, width=16)
-            hd.arc((54, 10, pw * 4 - 54, ph * 4 - 56), start=202, end=338, fill=lash_soft, width=5)
+            hd.arc((pad_x, int(round(hi_h * 0.14)), hi_w - pad_x, int(round(hi_h * 0.83))), start=18, end=162, fill=lash_dark, width=16)
+            hd.arc((pad_x + 10, int(round(hi_h * 0.06)), hi_w - pad_x - 10, int(round(hi_h * 0.68))), start=202, end=338, fill=lash_soft, width=5)
         return hi.resize((pw, ph), Image.Resampling.LANCZOS)
 
     return sclera, iris_img, lash_img, make_lid(False), make_lid(True)
@@ -1215,6 +1288,12 @@ def build_iki_model(
     name: str,
     tex_sources: list[str],
     lm: dict[str, int],
+    *,
+    eye_w: int = 76,
+    eye_h: int = 44,
+    mouth_w: int = 68,
+    mouth_h: int = 40,
+    rig_version: str = "python-25d-anime-v5",
 ) -> dict[str, Any]:
     """Assemble full 2.5D @ikijs/format v1 model with deformers, warp2d, clipping, physics & motions."""
     # Side convention: character LEFT = +x (screen right), character RIGHT = -x (screen left)
@@ -1265,7 +1344,7 @@ def build_iki_model(
         "name": name,
         "generator": {
             "tool": "offline-ai-companion",
-            "rigger": "python-25d-anime-v5",
+            "rigger": rig_version,
         },
         "canvas": {"width": CANVAS_W, "height": CANVAS_H},
         "parameters": [
@@ -1375,8 +1454,8 @@ def build_iki_model(
                 "id": "sclera_right",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_r_x, "y": eye_iki_y},
                 "order": 4,
                 "texture": {"index": 2, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1390,8 +1469,8 @@ def build_iki_model(
                 "id": "sclera_left",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_l_x, "y": eye_iki_y},
                 "order": 4,
                 "texture": {"index": 3, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1406,8 +1485,8 @@ def build_iki_model(
                 "id": "iris_right",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_r_x, "y": eye_iki_y},
                 "order": 5,
                 "texture": {"index": 4, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1423,8 +1502,8 @@ def build_iki_model(
                 "id": "iris_left",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_l_x, "y": eye_iki_y},
                 "order": 5,
                 "texture": {"index": 5, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1441,8 +1520,8 @@ def build_iki_model(
                 "id": "lash_right",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_r_x, "y": eye_iki_y},
                 "order": 6,
                 "texture": {"index": 6, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1455,8 +1534,8 @@ def build_iki_model(
                 "id": "lash_left",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_l_x, "y": eye_iki_y},
                 "order": 6,
                 "texture": {"index": 7, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1470,8 +1549,8 @@ def build_iki_model(
                 "id": "eyelid_closed_right",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_r_x, "y": eye_iki_y},
                 "order": 7,
                 "texture": {"index": 8, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1485,8 +1564,8 @@ def build_iki_model(
                 "id": "eyelid_closed_left",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_l_x, "y": eye_iki_y},
                 "order": 7,
                 "texture": {"index": 8, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1500,8 +1579,8 @@ def build_iki_model(
                 "id": "eyelid_smile_right",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_r_x, "y": eye_iki_y},
                 "order": 7,
                 "texture": {"index": 9, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1515,8 +1594,8 @@ def build_iki_model(
                 "id": "eyelid_smile_left",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 76,
-                "height": 44,
+                "width": eye_w,
+                "height": eye_h,
                 "transform": {"x": eye_l_x, "y": eye_iki_y},
                 "order": 7,
                 "texture": {"index": 9, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1562,8 +1641,8 @@ def build_iki_model(
                 "id": "mouth_neutral",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 68,
-                "height": 40,
+                "width": mouth_w,
+                "height": mouth_h,
                 "transform": {"x": mouth_iki_x, "y": mouth_iki_y},
                 "order": 8,
                 "texture": {"index": 12, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1578,8 +1657,8 @@ def build_iki_model(
                 "id": "mouth_sad",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 68,
-                "height": 40,
+                "width": mouth_w,
+                "height": mouth_h,
                 "transform": {"x": mouth_iki_x, "y": mouth_iki_y},
                 "order": 8,
                 "texture": {"index": 14, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1593,8 +1672,8 @@ def build_iki_model(
                 "id": "mouth_open",
                 "deformer": "def_head_warp",
                 "color": [1, 1, 1, 1],
-                "width": 68,
-                "height": 40,
+                "width": mouth_w,
+                "height": mouth_h,
                 "transform": {"x": mouth_iki_x, "y": mouth_iki_y},
                 "order": 8,
                 "texture": {"index": 13, "uv": {"x": 0, "y": 0, "width": 1, "height": 1}},
@@ -1692,7 +1771,7 @@ def render_preview_sheet(
         ("angry/pout", dict(eye_r=1, eye_l=1, smile_e=0, gaze_x=-4, mouth="sad", blush=0.4, brow_dy=5)),
     ]
 
-    crop_box = (210, 140, 558, 490)
+    crop_box = (210, 140, 558, min(CANVAS_H, max(490, lm["neck_y"] + 24)))
     cw, ch = crop_box[2] - crop_box[0], crop_box[3] - crop_box[1]
     sheet = Image.new("RGBA", (cw * len(presets), ch + 28), (245, 243, 248, 255))
     sdraw = ImageDraw.Draw(sheet)
@@ -1764,13 +1843,23 @@ def main() -> None:
     parser.add_argument("--eye-dx", type=int, default=0)
     parser.add_argument("--brow-y", type=int, default=0)
     parser.add_argument("--mouth-y", type=int, default=0)
+    parser.add_argument("--eye-w", type=int, default=0, help="Eye patch width (0 = auto-scale from eye_dx)")
+    parser.add_argument("--eye-h", type=int, default=0, help="Eye patch height (0 = auto-scale from eye_dx)")
+    parser.add_argument("--mouth-w", type=int, default=0, help="Mouth patch width (0 = auto-scale from eye_dx)")
+    parser.add_argument("--mouth-h", type=int, default=0, help="Mouth patch height (0 = auto-scale from eye_dx)")
+    parser.add_argument(
+        "--clear-hair-pockets",
+        action="store_true",
+        help="Also clear enclosed background pockets trapped between side hair and shoulders",
+    )
+    parser.add_argument("--rig-version", default="python-25d-anime-v5")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     raw = Image.open(args.input)
-    rgba = remove_background_floodfill(raw)
+    rgba = remove_background_floodfill(raw, clear_hair_pockets=args.clear_hair_pockets)
     canvas = fit_to_canvas(rgba, CANVAS_W, CANVAS_H)
     # Compact WebP static portrait used as instant zero-WebGL stand-in & selfie fallback
     canvas.save(out_dir / "portrait_rgba.webp", format="WEBP", quality=92, method=6)
@@ -1796,20 +1885,30 @@ def main() -> None:
     cx, eye_dx = lm["cx"], lm["eye_dx"]
     eye_y, brow_y, mouth_y = lm["eye_y"], lm["brow_y"], lm["mouth_y"]
 
+    # Auto-scale eye/mouth patch sizes for larger heads (eye_dx > 58) while keeping
+    # the canonical 76x44 / 68x40 sizes for standard portraits (e.g. Luna at eye_dx=55).
+    face_scale = max(1.0, eye_dx / 55.0) if eye_dx > 58 else 1.0
+    def _even(val: float) -> int:
+        return int(round(val / 2.0)) * 2
+    eye_w = args.eye_w if args.eye_w > 0 else _even(76 * face_scale)
+    eye_h = args.eye_h if args.eye_h > 0 else (_even(48 * face_scale) if face_scale > 1.0 else 44)
+    mouth_w = args.mouth_w if args.mouth_w > 0 else _even(68 * face_scale)
+    mouth_h = args.mouth_h if args.mouth_h > 0 else _even(40 * face_scale)
+
     skin_rgb = sample_skin_at(canvas, cx, eye_y + 20)
-    mouth_neutral = extract_mouth_neutral_and_inpaint(head_arr, cx, mouth_y)
+    mouth_neutral = extract_mouth_neutral_and_inpaint(head_arr, cx, mouth_y, pw=mouth_w, ph=mouth_h)
     brow_right = extract_brow_and_inpaint(head_arr, cx - eye_dx, brow_y)
     brow_left = extract_brow_and_inpaint(head_arr, cx + eye_dx, brow_y)
     sclera_right, iris_right, lash_right, eyelid_closed, eyelid_smile = extract_eye_components(
-        head_arr, cx - eye_dx, eye_y, skin_rgb
+        head_arr, cx - eye_dx, eye_y, skin_rgb, pw=eye_w, ph=eye_h
     )
     sclera_left, iris_left, lash_left, _, _ = extract_eye_components(
-        head_arr, cx + eye_dx, eye_y, skin_rgb
+        head_arr, cx + eye_dx, eye_y, skin_rgb, pw=eye_w, ph=eye_h
     )
 
     head_base = Image.fromarray(np.clip(head_arr, 0, 255).astype(np.uint8), mode="RGBA")
-    mouth_open = make_open_mouth_anime()
-    mouth_sad = make_sad_pout_mouth_anime()
+    mouth_open = make_open_mouth_anime(w=mouth_w, h=mouth_h)
+    mouth_sad = make_sad_pout_mouth_anime(w=mouth_w, h=mouth_h)
     blush = make_blush_anime()
     fx_heart = make_heart_fx()
     fx_sweat = make_sweat_fx()
@@ -1853,7 +1952,16 @@ def main() -> None:
         )
         for fname, im in ordered_layers
     ]
-    iki_model = build_iki_model(args.name, tex_sources, lm)
+    iki_model = build_iki_model(
+        args.name,
+        tex_sources,
+        lm,
+        eye_w=eye_w,
+        eye_h=eye_h,
+        mouth_w=mouth_w,
+        mouth_h=mouth_h,
+        rig_version=args.rig_version,
+    )
 
     if args.iki_out:
         iki_path = Path(args.iki_out)
@@ -1896,7 +2004,7 @@ def main() -> None:
             "voice": args.voice,
             "speed": 1.0,
             "pitch": 1.0,
-            "rigVersion": "python-25d-anime-v5",
+            "rigVersion": args.rig_version,
             "modelFile": model_file,
             "portraitFile": "portrait_rgba.webp",
         }

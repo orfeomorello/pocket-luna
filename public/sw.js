@@ -1,4 +1,4 @@
-const CACHE_NAME = 'offline-ai-companion-shell-v7'
+const CACHE_NAME = 'offline-ai-companion-shell-v8'
 const APP_SHELL = __APP_PRECACHE_MANIFEST__
 
 self.addEventListener('install', (event) => {
