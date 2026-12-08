@@ -1,3 +1,4 @@
+import Dexie from 'dexie'
 import type { OfflineAICompanionDB } from '../../db/database'
 import type { LlmBridge } from './llmBridge'
 import { ROLLING_SUMMARY_PROMPT } from './prompts'
@@ -124,11 +125,12 @@ export class RollingSummaryManager {
   }
 
   async getLatestSummary(conversationId: string): Promise<SummaryRecord | null> {
-    const list = await this.db.summaries
-      .where('conversationId')
-      .equals(conversationId)
-      .sortBy('createdAt')
-    return list.length > 0 ? (list[list.length - 1] ?? null) : null
+    const latest = await this.db.summaries
+      .where('[conversationId+createdAt]')
+      .between([conversationId, Dexie.minKey], [conversationId, Dexie.maxKey])
+      .reverse()
+      .first()
+    return latest ?? null
   }
 
   async refreshIfNeeded(params: {

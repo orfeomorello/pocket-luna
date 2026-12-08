@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie'
 import type { FactCategory } from '../ai/context/types'
+import { createChatEncryptionMiddleware } from './chatEncryption'
 
 export interface DbConversation {
   id: string
@@ -93,6 +94,7 @@ export class OfflineAICompanionDB extends Dexie {
 
   constructor(name = 'offline-ai-companion-db') {
     super(name)
+    this.use(createChatEncryptionMiddleware())
     this.version(1).stores({
       conversations: 'id, characterId, updatedAt, createdAt',
       messages: 'id, conversationId, archived, createdAt, [conversationId+createdAt], [conversationId+archived]',

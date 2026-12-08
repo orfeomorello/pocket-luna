@@ -43,6 +43,96 @@ select:focus-visible {
   position: relative;
 }
 
+.app-shell.privacy-blurred > * {
+  filter: blur(18px);
+  opacity: 0.2;
+  pointer-events: none;
+  user-select: none;
+}
+
+.app-shell.privacy-blurred::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: var(--bg-app);
+}
+
+.app-pin-screen {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(circle at 50% 18%, rgba(244, 143, 177, 0.2), transparent 42%),
+    var(--bg-app);
+}
+
+.app-pin-card {
+  width: min(100%, 380px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 28px;
+  border: 1px solid var(--border-soft);
+  border-radius: 24px;
+  background: var(--bg-surface-solid);
+  box-shadow: var(--shadow-soft);
+  text-align: center;
+}
+
+.app-pin-mark {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 4px;
+  display: grid;
+  place-items: center;
+  border-radius: 18px;
+  background: var(--accent);
+  color: white;
+  font-size: 1.5rem;
+  font-weight: 800;
+}
+
+.app-pin-card h1 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.app-pin-card p,
+.app-pin-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.app-pin-card .field-label {
+  text-align: left;
+  margin-top: 8px;
+}
+
+.app-pin-input {
+  text-align: center;
+  letter-spacing: 0.35em;
+  font-size: 1.25rem;
+}
+
+.app-pin-submit {
+  justify-content: center;
+  min-height: 44px;
+}
+
+.app-pin-error {
+  color: var(--danger);
+  font-size: 0.84rem;
+}
+
+.app-pin-hint {
+  margin-top: 6px;
+  font-size: 0.74rem;
+}
+
 /* Header */
 .app-header {
   display: flex;
@@ -776,13 +866,13 @@ select:focus-visible {
   max-height: min(340px, 35dvh);
 }
 
-.scene-category-grid {
+.scene-menu-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
-.scene-category-card {
+.scene-menu-card {
   position: relative;
   display: flex;
   min-height: 76px;
@@ -802,30 +892,26 @@ select:focus-visible {
   transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
 }
 
-.scene-category-card:last-child {
-  grid-column: 1 / -1;
-}
-
-.scene-category-card:hover {
+.scene-menu-card:hover {
   background: var(--bg-pill-hover);
   border-color: var(--accent);
 }
 
-.scene-category-card:active {
+.scene-menu-card:active {
   transform: scale(0.98);
 }
 
-.scene-category-icon {
+.scene-menu-icon {
   font-size: 1.35rem;
   line-height: 1;
 }
 
-.scene-category-label {
+.scene-menu-label {
   font-size: 0.78rem;
   font-weight: 700;
 }
 
-.scene-category-count {
+.scene-menu-count {
   position: absolute;
   top: 8px;
   right: 8px;
@@ -863,10 +949,6 @@ select:focus-visible {
   background: var(--bg-pill-hover);
 }
 
-.scene-control-section {
-  margin-top: 10px;
-}
-
 @media (pointer: coarse) {
   .scene-chip {
     min-height: 44px;
@@ -883,21 +965,21 @@ select:focus-visible {
     max-height: min(300px, 29dvh);
   }
 
-  .scene-category-grid {
+  .scene-menu-grid {
     gap: 6px;
   }
 
-  .scene-category-card {
+  .scene-menu-card {
     min-height: 56px;
     gap: 2px;
     padding: 10px;
   }
 
-  .scene-category-icon {
+  .scene-menu-icon {
     font-size: 1.1rem;
   }
 
-  .scene-category-label {
+  .scene-menu-label {
     font-size: 0.72rem;
   }
 }
@@ -965,6 +1047,7 @@ select:focus-visible {
   max-width: 84%;
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
+  position: relative;
 }
 
 .msg-row.lightbox-open {
@@ -1008,6 +1091,85 @@ select:focus-visible {
   color: var(--text-secondary);
   margin-top: 3px;
   padding: 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.msg-action-trigger {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.msg-action-trigger:hover,
+.msg-action-trigger[aria-expanded='true'] {
+  background: var(--bg-pill);
+  color: var(--text-primary);
+}
+
+.msg-actions-menu {
+  position: absolute;
+  bottom: 28px;
+  z-index: 30;
+  width: 180px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: var(--bg-surface-solid);
+  box-shadow: var(--shadow-soft);
+}
+
+.msg-row.assistant .msg-actions-menu {
+  left: 0;
+}
+
+.msg-row.user .msg-actions-menu {
+  right: 0;
+}
+
+.msg-actions-menu button {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.msg-actions-menu button:hover,
+.msg-actions-menu button:focus-visible {
+  background: var(--bg-pill);
+}
+
+.msg-actions-menu button:first-child {
+  color: var(--danger);
+}
+
+.msg-info-panel {
+  max-width: 420px;
+}
+
+.msg-info-panel .modal-body {
+  font-size: 0.88rem;
+}
+
+.msg-delete-warning {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--warning);
+  font-size: 0.8rem;
+  line-height: 1.4;
 }
 
 /* WhatsApp / Telegram-style Audio Bubble */

@@ -1,5 +1,5 @@
 import { memo } from 'preact/compat'
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import type { PlaybackState } from '../audio/audioPlayback'
 import type { DbMessage } from '../db/database'
 import { t, type Language } from '../utils/i18n'
@@ -12,6 +12,7 @@ interface MessageBubbleProps {
   language: Language
   onTogglePlay: (messageId: string) => void
   onSeek: (messageId: string, seconds: number) => void
+  onDelete: (messageId: string) => void
 }
 
 const TIME_FORMATTERS: Record<Language, Intl.DateTimeFormat> = {
@@ -38,8 +39,16 @@ export const MessageBubble = memo(function MessageBubble({
   language,
   onTogglePlay,
   onSeek,
+  onDelete,
 }: MessageBubbleProps) {
   const [previewIdx, setPreviewIdx] = useState<number | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [infoOpen, setInfoOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const longPressTimerRef = useRef<number | null>(null)
+  const pointerStartRef = useRef<{ x: number; y: number } | null>(null)
+  const suppressClickRef = useRef(false)
   const roleClass = message.role === 'user' ? 'user' : 'assistant'
   const timeLabel = TIME_FORMATTERS[language].format(message.createdAt)
   const images = message.imageDataUrls?.length
@@ -60,12 +69,85 @@ export const MessageBubble = memo(function MessageBubble({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [previewIdx])
 
+  useEffect(() => {
+    if (!menuOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [menuOpen])
+
+  useEffect(() => () => {
+    if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current)
+  }, [])
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current)
+      longPressTimerRef.current = null
+    }
+  }
+
+  const openMenu = () => {
+    suppressClickRef.current = true
+    window.setTimeout(() => {
+      suppressClickRef.current = false
+    }, 800)
+    setMenuOpen(true)
+  }
+
+  const handleImageClick = (idx: number) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false
+      return
+    }
+    setPreviewIdx(idx)
+  }
+
+  const imageCount = message.imageDataUrls?.length || (message.imageDataUrl ? 1 : 0)
+  const canManageMessage = !message.isOnboarding && message.role !== 'system'
+  const contentLength = (message.rawContent || message.content || message.transcript || '').length
+  const dateLabel = new Intl.DateTimeFormat(language, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(message.createdAt)
+
   const previewSrc = previewIdx !== null ? images[previewIdx] ?? null : null
   const previewName = previewIdx !== null ? getImageName(previewIdx) : 'photo.jpg'
   const isCompanionPhoto = message.role === 'assistant' && images.length > 0
 
   return (
-    <div class={`msg-row ${roleClass}${previewSrc ? ' lightbox-open' : ''}`}>
+    <div
+      class={`msg-row ${roleClass}${previewSrc ? ' lightbox-open' : ''}`}
+      onContextMenu={(event) => {
+        if (!canManageMessage) return
+        event.preventDefault()
+        openMenu()
+      }}
+      onPointerDown={(event) => {
+        if (!canManageMessage || event.pointerType === 'mouse') return
+        pointerStartRef.current = { x: event.clientX, y: event.clientY }
+        clearLongPress()
+        longPressTimerRef.current = window.setTimeout(openMenu, 550)
+      }}
+      onPointerMove={(event) => {
+        const start = pointerStartRef.current
+        if (!start) return
+        if (Math.abs(event.clientX - start.x) > 10 || Math.abs(event.clientY - start.y) > 10) {
+          clearLongPress()
+        }
+      }}
+      onPointerUp={clearLongPress}
+      onPointerCancel={clearLongPress}
+    >
       <div class={`msg-bubble${isCompanionPhoto ? ' has-photo' : ''}`}>
         {images.length === 1 && (
           <div class="msg-photo-card">
@@ -76,7 +158,7 @@ export const MessageBubble = memo(function MessageBubble({
               decoding="async"
               class={`msg-image${isCompanionPhoto ? ' msg-selfie-image' : ''}`}
               title={t(language, 'chat.openPhoto')}
-              onClick={() => setPreviewIdx(0)}
+              onClick={() => handleImageClick(0)}
             />
             <button
               type="button"
@@ -118,7 +200,7 @@ export const MessageBubble = memo(function MessageBubble({
                   decoding="async"
                   class="msg-image-grid-item"
                   title={t(language, 'chat.openPhoto')}
-                  onClick={() => setPreviewIdx(idx)}
+                  onClick={() => handleImageClick(idx)}
                 />
                 <button
                   type="button"
@@ -168,7 +250,46 @@ export const MessageBubble = memo(function MessageBubble({
         )}
       </div>
 
-      <div class="msg-meta">{timeLabel}</div>
+      <div class="msg-meta">
+        <span>{timeLabel}</span>
+        {canManageMessage && (
+          <button
+            type="button"
+            class="msg-action-trigger"
+            aria-label={t(language, 'chat.messageActions')}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            ⋯
+          </button>
+        )}
+      </div>
+
+      {menuOpen && (
+        <div ref={menuRef} class="msg-actions-menu" role="menu">
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false)
+              setDeleteOpen(true)
+            }}
+          >
+            {t(language, 'chat.deleteMessage')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false)
+              setInfoOpen(true)
+            }}
+          >
+            {t(language, 'chat.messageInfo')}
+          </button>
+        </div>
+      )}
 
       {previewSrc && (
         <div
@@ -197,6 +318,51 @@ export const MessageBubble = memo(function MessageBubble({
               >
                 ✕
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {infoOpen && (
+        <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label={t(language, 'chat.infoTitle')} onClick={() => setInfoOpen(false)}>
+          <div class="modal-panel msg-info-panel" onClick={(event) => event.stopPropagation()}>
+            <div class="modal-header">
+              <h2>{t(language, 'chat.infoTitle')}</h2>
+              <button type="button" class="pill-btn" onClick={() => setInfoOpen(false)} aria-label={t(language, 'chat.close')}>✕</button>
+            </div>
+            <div class="modal-body">
+              <div class="row-between"><span>{t(language, 'chat.infoDate')}</span><strong>{dateLabel}</strong></div>
+              <div class="row-between"><span>{t(language, 'chat.infoRole')}</span><strong>{t(language, message.role === 'user' ? 'chat.infoRoleUser' : 'chat.infoRoleAssistant')}</strong></div>
+              <div class="row-between"><span>{t(language, 'chat.infoStatus')}</span><strong>{t(language, message.archived ? 'chat.infoArchived' : 'chat.infoActive')}</strong></div>
+              <div class="row-between"><span>{t(language, 'chat.infoCharacters')}</span><strong>{contentLength}</strong></div>
+              <div class="row-between"><span>{t(language, 'chat.infoImages')}</span><strong>{imageCount}</strong></div>
+              <div class="row-between"><span>{t(language, 'chat.infoAudio')}</span><strong>{message.audioBlobId || message.isVoiceMessage ? t(language, 'settings.privacy.enabled') : '—'}</strong></div>
+              <div class="row-between"><span>{t(language, 'chat.infoEncryption')}</span><strong>{t(language, 'settings.privacy.enabled')}</strong></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteOpen && (
+        <div class="modal-backdrop" role="alertdialog" aria-modal="true" aria-label={t(language, 'chat.deleteMessage')} onClick={() => setDeleteOpen(false)}>
+          <div class="modal-panel msg-info-panel" onClick={(event) => event.stopPropagation()}>
+            <div class="modal-header">
+              <h2>{t(language, 'chat.deleteMessage')}</h2>
+              <button type="button" class="pill-btn" onClick={() => setDeleteOpen(false)} aria-label={t(language, 'chat.close')}>✕</button>
+            </div>
+            <div class="modal-body">
+              <div>{t(language, 'chat.deleteMessageConfirm')}</div>
+              {message.archived && <div class="msg-delete-warning">{t(language, 'chat.deleteSummaryWarning')}</div>}
+              <div class="row-wrap">
+                <button type="button" class="pill-btn" style={{ color: 'var(--danger)' }} onClick={() => {
+                  setDeleteOpen(false)
+                  onDelete(message.id)
+                }}>
+                  {t(language, 'chat.deleteMessage')}
+                </button>
+                <button type="button" class="pill-btn" onClick={() => setDeleteOpen(false)}>
+                  {t(language, 'chat.close')}
+                </button>
+              </div>
             </div>
           </div>
         </div>

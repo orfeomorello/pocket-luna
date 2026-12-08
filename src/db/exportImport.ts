@@ -34,7 +34,7 @@ export async function exportAllData(db: OfflineAICompanionDB): Promise<string> {
     db.settings.toArray(),
   ])
 
-  // Never leak any secret API key into exported backups (API key lives in its own localStorage slot)
+  // API keys live in a separate encrypted store and are never part of preferences or backups.
   const rawPrefs = { ...loadPreferences() } as UserPreferences & { apiKey?: unknown }
   delete rawPrefs.apiKey
 

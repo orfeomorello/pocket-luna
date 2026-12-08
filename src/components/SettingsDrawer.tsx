@@ -9,6 +9,14 @@ import {
 } from '../ai/openaiClient'
 import { t, type Language } from '../utils/i18n'
 import {
+  clearAppPinUnlockedSession,
+  disableAppPin,
+  loadAppPin,
+  setAppPin,
+  updateAppPinAutoLock,
+  type AppPinRecord,
+} from '../utils/appPin'
+import {
   API_PRESETS,
   loadApiKey,
   saveApiKey,
@@ -24,10 +32,19 @@ import {
   type VoiceReplyMode,
 } from '../utils/preferences'
 import type { DeviceCapabilities, StorageEstimateInfo } from '../utils/storage'
+import { formatBytes } from '../utils/storage'
 import { ComponentsPanel } from './ComponentsPanel'
 import { MusicPanel } from './MusicPanel'
 
-export type SettingsTab = 'base' | 'components' | 'advanced' | 'model'
+export type SettingsTab = 'base' | 'components' | 'privacy' | 'advanced' | 'model'
+export type ChatEncryptionStatus = 'pending' | 'active' | 'error'
+
+export interface PrivacyDataStats {
+  messages: number
+  summaries: number
+  audioBlobs: number
+  memoryFacts: number
+}
 
 interface SettingsDrawerProps {
   open: boolean
@@ -36,6 +53,8 @@ interface SettingsDrawerProps {
   components: ComponentDescriptor[]
   storage: StorageEstimateInfo
   persisted: boolean
+  privacyStats: PrivacyDataStats
+  chatEncryptionStatus: ChatEncryptionStatus
   capabilities: DeviceCapabilities | null
   cacheEpoch: number
   activeDevice: 'webgpu' | 'wasm'
@@ -61,6 +80,178 @@ interface SettingsDrawerProps {
   onClearAll: () => void
 }
 
+interface PrivacyProtectionPanelProps {
+  language: Language
+  blurEnabled: boolean
+  onBlurChange: (enabled: boolean) => void
+  onLockNow: () => void
+}
+
+function PrivacyProtectionPanel({
+  language,
+  blurEnabled,
+  onBlurChange,
+  onLockNow,
+}: PrivacyProtectionPanelProps) {
+  const [record, setRecord] = useState<AppPinRecord | null>(() => loadAppPin())
+  const [newPin, setNewPin] = useState('')
+  const [confirmPin, setConfirmPin] = useState('')
+  const [currentPin, setCurrentPin] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+
+  const activate = async () => {
+    setMessage('')
+    if (!/^\d{6,12}$/.test(newPin)) {
+      setMessage(t(language, 'settings.privacy.pinInvalid'))
+      return
+    }
+    if (newPin !== confirmPin) {
+      setMessage(t(language, 'settings.privacy.pinMismatch'))
+      return
+    }
+    setBusy(true)
+    try {
+      await setAppPin(newPin, record?.autoLockMinutes ?? 5)
+      onLockNow()
+    } catch {
+      setMessage(t(language, 'settings.privacy.pinError'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const disable = async () => {
+    setMessage('')
+    setBusy(true)
+    try {
+      if (await disableAppPin(currentPin)) {
+        setRecord(null)
+        setCurrentPin('')
+      } else {
+        setMessage(t(language, 'settings.privacy.pinWrong'))
+      }
+    } catch {
+      setMessage(t(language, 'settings.privacy.pinError'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <div class="card-item">
+        <div class="row-between">
+          <strong>{t(language, 'settings.privacy.blurTitle')}</strong>
+          <button
+            type="button"
+            class="pill-btn"
+            onClick={() => onBlurChange(!blurEnabled)}
+            aria-pressed={blurEnabled}
+          >
+            {t(language, blurEnabled ? 'settings.privacy.enabled' : 'settings.privacy.disabled')}
+          </button>
+        </div>
+        <div style={{ marginTop: '8px', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+          {t(language, 'settings.privacy.blurBody')}
+        </div>
+      </div>
+
+      <div class="card-item">
+        <div class="row-between">
+          <strong>{t(language, 'settings.privacy.pinTitle')}</strong>
+          <span style={{ color: record ? 'var(--success)' : 'var(--text-secondary)', fontSize: '0.82rem' }}>
+            {t(language, record ? 'settings.privacy.pinOn' : 'settings.privacy.pinOff')}
+          </span>
+        </div>
+        <div style={{ marginTop: '8px', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+          {t(language, 'settings.privacy.pinBody')}
+        </div>
+
+        {record ? (
+          <>
+            <div class="field-group" style={{ marginTop: '12px' }}>
+              <label class="field-label" for="pin-auto-lock">{t(language, 'settings.privacy.pinAutoLock')}</label>
+              <select
+                id="pin-auto-lock"
+                class="field-select"
+                value={record.autoLockMinutes}
+                onChange={(event) => {
+                  const minutes = Number((event.target as HTMLSelectElement).value)
+                  const next = { ...record, autoLockMinutes: minutes }
+                  setRecord(next)
+                  void updateAppPinAutoLock(next, minutes).catch(() => {
+                    setRecord(record)
+                    setMessage(t(language, 'settings.privacy.pinError'))
+                  })
+                }}
+              >
+                <option value={0}>{t(language, 'settings.privacy.pinImmediate')}</option>
+                <option value={5}>{t(language, 'settings.privacy.pinMinutes', { count: 5 })}</option>
+                <option value={15}>{t(language, 'settings.privacy.pinMinutes', { count: 15 })}</option>
+              </select>
+            </div>
+            <div class="row-wrap" style={{ marginTop: '12px' }}>
+              <button type="button" class="pill-btn accent" onClick={onLockNow}>
+                {t(language, 'settings.privacy.pinLockNow')}
+              </button>
+            </div>
+            <div class="field-group" style={{ marginTop: '12px' }}>
+              <label class="field-label" for="current-pin">{t(language, 'settings.privacy.pinCurrent')}</label>
+              <input
+                id="current-pin"
+                class="field-input"
+                type="password"
+                inputMode="numeric"
+                autocomplete="current-password"
+                maxLength={12}
+                value={currentPin}
+                onInput={(event) => setCurrentPin((event.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 12))}
+              />
+            </div>
+            <button type="button" class="pill-btn" style={{ color: 'var(--danger)' }} onClick={() => void disable()} disabled={busy || currentPin.length < 6}>
+              {t(language, 'settings.privacy.pinDisable')}
+            </button>
+          </>
+        ) : (
+          <>
+            <div class="field-group" style={{ marginTop: '12px' }}>
+              <label class="field-label" for="new-pin">{t(language, 'settings.privacy.pinNew')}</label>
+              <input
+                id="new-pin"
+                class="field-input"
+                type="password"
+                inputMode="numeric"
+                autocomplete="new-password"
+                maxLength={12}
+                value={newPin}
+                onInput={(event) => setNewPin((event.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 12))}
+              />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="confirm-pin">{t(language, 'settings.privacy.pinConfirm')}</label>
+              <input
+                id="confirm-pin"
+                class="field-input"
+                type="password"
+                inputMode="numeric"
+                autocomplete="new-password"
+                maxLength={12}
+                value={confirmPin}
+                onInput={(event) => setConfirmPin((event.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 12))}
+              />
+            </div>
+            <button type="button" class="pill-btn accent" onClick={() => void activate()} disabled={busy}>
+              {t(language, 'settings.privacy.pinActivate')}
+            </button>
+          </>
+        )}
+        {message && <div class="app-pin-error" role="alert" style={{ marginTop: '10px' }}>{message}</div>}
+      </div>
+    </>
+  )
+}
+
 export function SettingsDrawer(props: SettingsDrawerProps) {
   const {
     open,
@@ -69,6 +260,8 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
     components,
     storage,
     persisted,
+    privacyStats,
+    chatEncryptionStatus,
     capabilities,
     cacheEpoch,
     activeDevice,
@@ -99,7 +292,10 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
   const [draftPreset, setDraftPreset] = useState<ApiPreset>(prefs.apiPreset)
   const [draftBaseUrl, setDraftBaseUrl] = useState<string>(prefs.apiBaseUrl)
   const [draftApiModel, setDraftApiModel] = useState<string>(prefs.apiModel)
-  const [apiKey, setApiKey] = useState<string>(() => loadApiKey())
+  const [apiKey, setApiKey] = useState('')
+  const [apiKeyLoaded, setApiKeyLoaded] = useState(false)
+  const [apiKeyStorageError, setApiKeyStorageError] = useState(false)
+  const [savingApiKey, setSavingApiKey] = useState(false)
   const [showApiKey, setShowApiKey] = useState(false)
   const [testingApi, setTestingApi] = useState(false)
   const [apiTestResult, setApiTestResult] = useState<ApiConnectionTestResult | null>(null)
@@ -108,14 +304,32 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
   const isDraftApiMode = draftProvider === 'api'
 
   useEffect(() => {
-    if (open) {
-      setTab(initialTab)
-      setDraftProvider(prefs.llmProvider)
-      setDraftPreset(prefs.apiPreset)
-      setDraftBaseUrl(prefs.apiBaseUrl)
-      setDraftApiModel(prefs.apiModel)
-      setApiKey(loadApiKey())
-      setApiTestResult(null)
+    if (!open) return
+    let cancelled = false
+    setTab(initialTab)
+    setDraftProvider(prefs.llmProvider)
+    setDraftPreset(prefs.apiPreset)
+    setDraftBaseUrl(prefs.apiBaseUrl)
+    setDraftApiModel(prefs.apiModel)
+    setApiKeyStorageError(false)
+    setApiKeyLoaded(false)
+    setApiTestResult(null)
+    void loadApiKey()
+      .then((storedApiKey) => {
+        if (!cancelled) {
+          setApiKey(storedApiKey)
+          setApiKeyLoaded(true)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setApiKey('')
+          setApiKeyStorageError(true)
+          setApiKeyLoaded(true)
+        }
+      })
+    return () => {
+      cancelled = true
     }
   }, [open, initialTab, prefs.llmProvider, prefs.apiPreset, prefs.apiBaseUrl, prefs.apiModel])
 
@@ -164,6 +378,38 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
     : prefs.llmModelId.includes('qat-mobile')
       ? `Gemma 4 E2B QAT Mobile (${prefs.llmDtype})`
       : `Gemma 4 E2B IT (${prefs.llmDtype})`
+  const chatEncryptionText =
+    chatEncryptionStatus === 'active'
+      ? t(lang, 'settings.privacy.encryptionActive')
+      : chatEncryptionStatus === 'error'
+        ? t(lang, 'settings.privacy.encryptionError')
+        : t(lang, 'settings.privacy.encryptionPending')
+  const apiKeyPrivacyText = !apiKeyLoaded
+    ? t(lang, 'settings.privacy.checking')
+    : apiKeyStorageError
+      ? t(lang, 'settings.privacy.apiKeyError')
+      : apiKey
+        ? t(lang, 'settings.privacy.apiKeyProtected')
+        : t(lang, 'settings.privacy.apiKeyMissing')
+
+  const handleApplyApi = async () => {
+    setSavingApiKey(true)
+    setApiKeyStorageError(false)
+    try {
+      await saveApiKey(apiKey)
+      onUpdatePrefs({
+        llmProvider: 'api',
+        apiPreset: draftPreset,
+        apiBaseUrl: normalizedDraftEndpoint,
+        apiModel: draftApiModel.trim(),
+      })
+      onReloadModel()
+    } catch {
+      setApiKeyStorageError(true)
+    } finally {
+      setSavingApiKey(false)
+    }
+  }
 
   return (
     <div class="modal-backdrop" onClick={onClose}>
@@ -181,6 +427,9 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
           </button>
           <button type="button" class={`tab-btn${tab === 'components' ? ' active' : ''}`} onClick={() => setTab('components')}>
             {t(lang, 'settings.tab.components')}
+          </button>
+          <button type="button" class={`tab-btn${tab === 'privacy' ? ' active' : ''}`} onClick={() => setTab('privacy')}>
+            {t(lang, 'settings.tab.privacy')}
           </button>
           <button type="button" class={`tab-btn${tab === 'advanced' ? ' active' : ''}`} onClick={() => setTab('advanced')}>
             {t(lang, 'settings.tab.advanced')}
@@ -378,6 +627,121 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
             />
           )}
 
+          {tab === 'privacy' && (
+            <>
+              <div class="card-item">
+                <strong>{t(lang, 'settings.privacy.protectionTitle')}</strong>
+                <div class="row-between" style={{ marginTop: '8px', fontSize: '0.84rem' }}>
+                  <span>{t(lang, 'settings.privacy.chatEncryption')}</span>
+                  <span style={{ color: chatEncryptionStatus === 'active' ? 'var(--success)' : chatEncryptionStatus === 'error' ? 'var(--danger)' : 'var(--warning)' }}>
+                    {chatEncryptionText}
+                  </span>
+                </div>
+                <div class="row-between" style={{ marginTop: '6px', fontSize: '0.84rem' }}>
+                  <span>{t(lang, 'settings.privacy.apiKey')}</span>
+                  <span style={{ color: apiKeyStorageError ? 'var(--danger)' : apiKey ? 'var(--success)' : 'var(--text-secondary)' }}>
+                    {apiKeyPrivacyText}
+                  </span>
+                </div>
+                <div class="row-between" style={{ marginTop: '6px', fontSize: '0.84rem' }}>
+                  <span>{t(lang, 'settings.privacy.persistence')}</span>
+                  <span style={{ color: persisted ? 'var(--success)' : 'var(--warning)' }}>
+                    {persisted ? t(lang, 'settings.privacy.persisted') : t(lang, 'settings.privacy.notPersisted')}
+                  </span>
+                </div>
+              </div>
+
+              <PrivacyProtectionPanel
+                language={lang}
+                blurEnabled={prefs.privacyBlurBackground}
+                onBlurChange={(enabled) => onUpdatePrefs({ privacyBlurBackground: enabled })}
+                onLockNow={() => {
+                  clearAppPinUnlockedSession()
+                  window.location.reload()
+                }}
+              />
+
+              <div class="card-item">
+                <strong>{t(lang, 'settings.privacy.dataTitle')}</strong>
+                {storage.supported && (
+                  <div class="row-between" style={{ marginTop: '8px', fontSize: '0.84rem' }}>
+                    <span>{t(lang, 'settings.privacy.storageUsage')}</span>
+                    <span>{formatBytes(storage.usage)} / {formatBytes(storage.quota)}</span>
+                  </div>
+                )}
+                <div class="row-between" style={{ marginTop: '6px', fontSize: '0.84rem' }}>
+                  <span>{t(lang, 'settings.privacy.messages')}</span>
+                  <span>{privacyStats.messages}</span>
+                </div>
+                <div class="row-between" style={{ marginTop: '6px', fontSize: '0.84rem' }}>
+                  <span>{t(lang, 'settings.privacy.summaries')}</span>
+                  <span>{privacyStats.summaries}</span>
+                </div>
+                <div class="row-between" style={{ marginTop: '6px', fontSize: '0.84rem' }}>
+                  <span>{t(lang, 'settings.privacy.audio')}</span>
+                  <span>{privacyStats.audioBlobs}</span>
+                </div>
+                <div class="row-between" style={{ marginTop: '6px', fontSize: '0.84rem' }}>
+                  <span>{t(lang, 'settings.privacy.memoryFacts')}</span>
+                  <span>{privacyStats.memoryFacts}</span>
+                </div>
+              </div>
+
+              <div class="card-item">
+                <strong>{t(lang, 'settings.privacy.actionsTitle')}</strong>
+                <div class="row-wrap" style={{ marginTop: '8px' }}>
+                  <button type="button" class="pill-btn accent" onClick={onExportAll}>
+                    {t(lang, 'settings.privacy.exportAll')}
+                  </button>
+                  <label class="pill-btn" style={{ cursor: 'pointer' }}>
+                    {t(lang, 'settings.privacy.importAll')}
+                    <input
+                      type="file"
+                      accept="application/json"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const input = e.target as HTMLInputElement
+                        const file = input.files?.[0]
+                        input.value = ''
+                        if (file && window.confirm(t(lang, 'settings.privacy.importConfirm'))) {
+                          onImportAll(file)
+                        }
+                      }}
+                    />
+                  </label>
+                  <button type="button" class="pill-btn" onClick={onDeleteChat}>
+                    {t(lang, 'settings.privacy.deleteChat')}
+                  </button>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={() => {
+                      if (window.confirm(t(lang, 'settings.privacy.clearAllConfirm'))) {
+                        onClearAll()
+                      }
+                    }}
+                  >
+                    {t(lang, 'settings.privacy.clearAll')}
+                  </button>
+                </div>
+                <div style={{ marginTop: '8px', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  {t(lang, 'settings.privacy.exportHint')}
+                </div>
+              </div>
+
+              <div class="card-item" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                <strong>{t(lang, 'settings.privacy.limitsTitle')}</strong>
+                <div>{t(lang, 'settings.privacy.limitsBody')}</div>
+              </div>
+
+              <div class="card-item" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                <strong>{t(lang, 'settings.disclaimerTitle')}</strong>
+                <div>{t(lang, 'settings.disclaimerBody')}</div>
+              </div>
+            </>
+          )}
+
           {tab === 'advanced' && (
             <>
               <div class="row-wrap">
@@ -445,44 +809,6 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                     {t(lang, 'settings.adv.rebuildSummary')}
                   </button>
                 </div>
-              </div>
-
-              <div class="row-wrap">
-                <button type="button" class="pill-btn accent" onClick={onExportAll}>
-                  {t(lang, 'settings.adv.exportAll')}
-                </button>
-                <label class="pill-btn" style={{ cursor: 'pointer' }}>
-                  {t(lang, 'settings.adv.importAll')}
-                  <input
-                    type="file"
-                    accept="application/json"
-                    style={{ display: 'none' }}
-                    onChange={(e) => {
-                      const f = (e.target as HTMLInputElement).files?.[0]
-                      if (f) onImportAll(f)
-                    }}
-                  />
-                </label>
-                <button type="button" class="pill-btn" onClick={onDeleteChat}>
-                  {t(lang, 'settings.adv.deleteChat')}
-                </button>
-                <button
-                  type="button"
-                  class="pill-btn"
-                  style={{ color: 'var(--danger)' }}
-                  onClick={() => {
-                    if (window.confirm(t(lang, 'settings.adv.clearAllConfirm'))) {
-                      onClearAll()
-                    }
-                  }}
-                >
-                  {t(lang, 'settings.adv.clearAll')}
-                </button>
-              </div>
-
-              <div class="card-item" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                <strong>{t(lang, 'settings.disclaimerTitle')}</strong>
-                <div>{t(lang, 'settings.disclaimerBody')}</div>
               </div>
             </>
           )}
@@ -733,21 +1059,18 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                     <button
                       type="button"
                       class="pill-btn accent"
-                      disabled={!canApplyApi}
-                      onClick={() => {
-                        saveApiKey(apiKey)
-                        onUpdatePrefs({
-                          llmProvider: 'api',
-                          apiPreset: draftPreset,
-                          apiBaseUrl: normalizedDraftEndpoint,
-                          apiModel: draftApiModel.trim(),
-                        })
-                        onReloadModel()
-                      }}
+                      disabled={!canApplyApi || savingApiKey}
+                      onClick={() => void handleApplyApi()}
                     >
-                      {t(lang, 'settings.model.applyApi')}
+                      {savingApiKey ? t(lang, 'settings.model.savingApi') : t(lang, 'settings.model.applyApi')}
                     </button>
                   </div>
+
+                  {apiKeyStorageError && (
+                    <div class="api-test-banner error" role="alert">
+                      <span>{t(lang, 'settings.model.apiKeyStorageError')}</span>
+                    </div>
+                  )}
 
                   {apiTestResult && (
                     <div

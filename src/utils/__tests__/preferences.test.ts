@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import 'fake-indexeddb/auto'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   CURRENT_PREFS_VERSION,
   DEFAULT_MODEL_ID,
@@ -26,10 +27,37 @@ function mockStorage(initial?: Record<string, string>) {
   return store
 }
 
+function readSecretStore(): Promise<Array<{
+  id: string
+  iv?: Uint8Array
+  ciphertext?: ArrayBuffer
+  key?: CryptoKey
+}>> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('offline-ai-companion-secrets')
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      const transaction = db.transaction('secrets', 'readonly')
+      const getAll = transaction.objectStore('secrets').getAll()
+      getAll.onerror = () => reject(getAll.error)
+      getAll.onsuccess = () => {
+        db.close()
+        resolve(getAll.result)
+      }
+    }
+  })
+}
+
 describe('Preferences defaults & migrations', () => {
   const origNav = globalThis.navigator
 
-  afterEach(() => {
+  beforeEach(async () => {
+    await clearApiKey()
+  })
+
+  afterEach(async () => {
+    await clearApiKey()
     delete (globalThis as { localStorage?: Storage }).localStorage
     Object.defineProperty(globalThis, 'navigator', { value: origNav, configurable: true })
   })
@@ -113,17 +141,33 @@ describe('Preferences defaults & migrations', () => {
     expect(loaded.contextCompressionEnabled).toBe(false)
   })
 
-  it('stores external API key separately from UserPreferences and defaults to browser provider', () => {
+  it('stores external API key encrypted and separately from UserPreferences, defaulting to browser provider', async () => {
     mockStorage()
     const loaded = loadPreferences()
     expect(loaded.llmProvider).toBe('browser')
-    expect(loadApiKey()).toBe('')
+    expect(await loadApiKey()).toBe('')
 
-    saveApiKey('  sk-secret-123  ')
-    expect(loadApiKey()).toBe('sk-secret-123')
+    await saveApiKey('  sk-secret-123  ')
+    expect(await loadApiKey()).toBe('sk-secret-123')
+    expect(localStorage.getItem('offline-ai-companion:api-key:v1')).toBeNull()
     expect(JSON.stringify(loadPreferences())).not.toContain('sk-secret-123')
 
-    clearApiKey()
-    expect(loadApiKey()).toBe('')
+    const records = await readSecretStore()
+    const masterKey = records.find((record) => record.id === 'master-key')?.key
+    const encrypted = records.find((record) => record.id === 'api-key')
+    expect(masterKey?.extractable).toBe(false)
+    expect(encrypted?.ciphertext).toBeInstanceOf(ArrayBuffer)
+    expect(JSON.stringify(Array.from(new Uint8Array(encrypted!.ciphertext!)))).not.toContain('sk-secret-123')
+
+    await clearApiKey()
+    expect(await loadApiKey()).toBe('')
+  })
+
+  it('migrates a legacy plaintext API key into encrypted storage and removes the plaintext copy', async () => {
+    mockStorage({ 'offline-ai-companion:api-key:v1': '  sk-legacy-456  ' })
+
+    expect(await loadApiKey()).toBe('sk-legacy-456')
+    expect(localStorage.getItem('offline-ai-companion:api-key:v1')).toBeNull()
+    expect(await loadApiKey()).toBe('sk-legacy-456')
   })
 })

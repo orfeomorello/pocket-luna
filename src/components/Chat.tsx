@@ -118,6 +118,7 @@ interface ChatProps {
   language: Language
   onTogglePlay: (messageId: string) => void
   onSeek: (messageId: string, seconds: number) => void
+  onDeleteMessage: (messageId: string) => void
 }
 
 export const Chat = memo(function Chat({
@@ -130,6 +131,7 @@ export const Chat = memo(function Chat({
   language,
   onTogglePlay,
   onSeek,
+  onDeleteMessage,
 }: ChatProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const scrollRafRef = useRef<number | null>(null)
@@ -220,6 +222,7 @@ export const Chat = memo(function Chat({
           language={language}
           onTogglePlay={onTogglePlay}
           onSeek={onSeek}
+          onDelete={onDeleteMessage}
         />
       ))}
 

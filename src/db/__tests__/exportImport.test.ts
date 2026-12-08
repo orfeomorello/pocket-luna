@@ -33,9 +33,9 @@ describe('IndexedDB Export / Import & Clear All', () => {
     await startNewConversation(testDb, 'luna-default', 'Second Chat')
     expect(await testDb.memory_facts.count()).toBe(1)
 
-    saveApiKey('sk-must-never-export')
+    await saveApiKey('sk-must-never-export')
     const json = await exportAllData(testDb)
-    clearApiKey()
+    await clearApiKey()
     expect(json).not.toContain('sk-must-never-export')
     const parsed = JSON.parse(json) as { schemaVersion: number; messages: unknown[]; memory_facts: unknown[] }
     expect(parsed.schemaVersion).toBe(1)

@@ -1,3 +1,4 @@
+import Dexie, { type Table } from 'dexie'
 import { detectBrowserLanguage, type Language } from './i18n'
 import type {
   AmbientSoundId,
@@ -127,6 +128,7 @@ export interface UserPreferences {
   customSummaryPrompt: string
   customExtractionPrompt: string
   meteredDownloadAllowed: boolean
+  privacyBlurBackground: boolean
   onboardingCompleted: boolean
   modelCacheMarkers: Record<string, ModelCacheMarker>
 }
@@ -174,14 +176,60 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   customSummaryPrompt: '',
   customExtractionPrompt: '',
   meteredDownloadAllowed: false,
+  privacyBlurBackground: true,
   onboardingCompleted: false,
   modelCacheMarkers: {},
 }
 
 const STORAGE_KEY = 'offline-ai-companion:prefs:v1'
 const API_KEY_STORAGE_KEY = 'offline-ai-companion:api-key:v1'
+const API_KEY_DB_NAME = 'offline-ai-companion-secrets'
+const API_KEY_DB_VERSION = 1
+const API_KEY_RECORD_ID = 'api-key'
+const API_KEY_MASTER_KEY_ID = 'master-key'
+const API_KEY_AAD = 'offline-ai-companion:api-key:v1'
 
-export function loadApiKey(): string {
+type ApiKeySecretRecord =
+  | {
+      id: typeof API_KEY_RECORD_ID
+      iv: Uint8Array
+      ciphertext: ArrayBuffer
+    }
+  | {
+      id: typeof API_KEY_MASTER_KEY_ID
+      key: CryptoKey
+    }
+
+class ApiKeySecretDB extends Dexie {
+  secrets!: Table<ApiKeySecretRecord, string>
+
+  constructor() {
+    super(API_KEY_DB_NAME)
+    this.version(API_KEY_DB_VERSION).stores({ secrets: 'id' })
+  }
+}
+
+const apiKeySecretDb = new ApiKeySecretDB()
+let apiKeyCache: string | null = null
+let apiKeyOperationQueue: Promise<void> = Promise.resolve()
+
+function runApiKeyOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const result = apiKeyOperationQueue.then(operation, operation)
+  apiKeyOperationQueue = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  return result
+}
+
+function requireWebCrypto(): Crypto {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('La protezione della API key richiede HTTPS o localhost.')
+  }
+  return crypto
+}
+
+function readLegacyApiKey(): string {
   try {
     if (typeof localStorage === 'undefined') return ''
     return localStorage.getItem(API_KEY_STORAGE_KEY) ?? ''
@@ -190,27 +238,117 @@ export function loadApiKey(): string {
   }
 }
 
-export function saveApiKey(apiKey: string): void {
+function removeLegacyApiKey(): void {
   try {
-    if (typeof localStorage === 'undefined') return
-    const trimmed = apiKey.trim()
-    if (!trimmed) {
-      localStorage.removeItem(API_KEY_STORAGE_KEY)
-    } else {
-      localStorage.setItem(API_KEY_STORAGE_KEY, trimmed)
-    }
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(API_KEY_STORAGE_KEY)
   } catch {
     // Ignore storage errors
   }
 }
 
-export function clearApiKey(): void {
-  try {
-    if (typeof localStorage === 'undefined') return
-    localStorage.removeItem(API_KEY_STORAGE_KEY)
-  } catch {
-    // Ignore storage errors
-  }
+async function getOrCreateApiKeyMasterKey(): Promise<CryptoKey> {
+  const webCrypto = requireWebCrypto()
+  const existing = await apiKeySecretDb.secrets.get(API_KEY_MASTER_KEY_ID)
+  if (existing?.id === API_KEY_MASTER_KEY_ID) return existing.key
+
+  const key = await webCrypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+  await apiKeySecretDb.secrets.put({ id: API_KEY_MASTER_KEY_ID, key })
+  return key
+}
+
+async function encryptApiKey(apiKey: string, key: CryptoKey): Promise<ApiKeySecretRecord> {
+  const webCrypto = requireWebCrypto()
+  const iv = webCrypto.getRandomValues(new Uint8Array(12))
+  const ciphertext = await webCrypto.subtle.encrypt(
+    {
+      name: 'AES-GCM',
+      iv,
+      additionalData: new TextEncoder().encode(API_KEY_AAD),
+      tagLength: 128,
+    },
+    key,
+    new TextEncoder().encode(apiKey),
+  )
+  return { id: API_KEY_RECORD_ID, iv, ciphertext }
+}
+
+async function decryptApiKey(record: ApiKeySecretRecord, key: CryptoKey): Promise<string> {
+  if (record.id !== API_KEY_RECORD_ID) throw new Error('Record API key non valido.')
+  const webCrypto = requireWebCrypto()
+  const plaintext = await webCrypto.subtle.decrypt(
+    {
+      name: 'AES-GCM',
+      iv: new Uint8Array(record.iv),
+      additionalData: new TextEncoder().encode(API_KEY_AAD),
+      tagLength: 128,
+    },
+    key,
+    record.ciphertext,
+  )
+  return new TextDecoder().decode(plaintext)
+}
+
+export function loadApiKey(): Promise<string> {
+  return runApiKeyOperation(async () => {
+    if (apiKeyCache !== null) return apiKeyCache
+
+    const record = await apiKeySecretDb.secrets.get(API_KEY_RECORD_ID)
+    if (record?.id === API_KEY_RECORD_ID) {
+      const masterKeyRecord = await apiKeySecretDb.secrets.get(API_KEY_MASTER_KEY_ID)
+      if (masterKeyRecord?.id !== API_KEY_MASTER_KEY_ID) {
+        throw new Error('La chiave di protezione della API key non è disponibile.')
+      }
+      const apiKey = await decryptApiKey(record, masterKeyRecord.key)
+      removeLegacyApiKey()
+      apiKeyCache = apiKey
+      return apiKey
+    }
+
+    const legacyApiKey = readLegacyApiKey().trim()
+    if (!legacyApiKey) {
+      apiKeyCache = ''
+      return apiKeyCache
+    }
+
+    const masterKey = await getOrCreateApiKeyMasterKey()
+    const encrypted = await encryptApiKey(legacyApiKey, masterKey)
+    await apiKeySecretDb.secrets.put(encrypted)
+    removeLegacyApiKey()
+    apiKeyCache = legacyApiKey
+    return apiKeyCache
+  })
+}
+
+export function saveApiKey(apiKey: string): Promise<void> {
+  return runApiKeyOperation(async () => {
+    const trimmed = apiKey.trim()
+    if (!trimmed) {
+      await apiKeySecretDb.secrets.delete(API_KEY_RECORD_ID)
+      await apiKeySecretDb.secrets.delete(API_KEY_MASTER_KEY_ID)
+      removeLegacyApiKey()
+      apiKeyCache = null
+      return
+    }
+
+    const masterKey = await getOrCreateApiKeyMasterKey()
+    const encrypted = await encryptApiKey(trimmed, masterKey)
+    await apiKeySecretDb.secrets.put(encrypted)
+    removeLegacyApiKey()
+    apiKeyCache = trimmed
+  })
+}
+
+export function clearApiKey(): Promise<void> {
+  return runApiKeyOperation(async () => {
+    await apiKeySecretDb.secrets.delete(API_KEY_RECORD_ID)
+    await apiKeySecretDb.secrets.delete(API_KEY_MASTER_KEY_ID)
+    removeLegacyApiKey()
+    apiKeyCache = null
+  })
 }
 
 export function loadPreferences(): UserPreferences {

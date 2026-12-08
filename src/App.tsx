@@ -79,9 +79,14 @@ import { Chat, StreamingTextChannel, type GenerationPhase } from './components/C
 import { Header, type CompanionStatus } from './components/Header'
 import { InputBar, MAX_IMAGES_PER_MESSAGE, type ExternalDraftValue } from './components/InputBar'
 import { OnboardingProgressBar } from './components/OnboardingProgressBar'
+import { PinLockScreen } from './components/PinLockScreen'
 import { TicTacToeWidget } from './components/TicTacToeWidget'
 
-import type { SettingsTab } from './components/SettingsDrawer'
+import type {
+  ChatEncryptionStatus,
+  PrivacyDataStats,
+  SettingsTab,
+} from './components/SettingsDrawer'
 
 const CharacterModal = lazy(() =>
   import('./components/CharacterModal').then((m) => ({ default: m.CharacterModal })),
@@ -95,6 +100,7 @@ const SettingsDrawer = lazy(() =>
 
 const BACKGROUND_VRAM_TRIM_MS = 180_000
 import { db, type DbCharacter, type DbMessage } from './db/database'
+import { migrateChatTextAtRest } from './db/chatEncryption'
 import {
   clearAllConversations,
   clearAllData,
@@ -113,6 +119,13 @@ import {
   yieldFramesForGpu,
 } from './utils/gpuGovernor'
 import { t } from './utils/i18n'
+import {
+  clearAppPinUnlockedSession,
+  isAppPinUnlockedForSession,
+  loadAppPin,
+  markAppPinUnlockedForSession,
+  type AppPinRecord,
+} from './utils/appPin'
 import { formatBondContext } from './utils/bond'
 import {
   loadApiKey,
@@ -142,6 +155,62 @@ function triggerDownload(filename: string, content: string, mime = 'application/
 }
 
 export function App() {
+  const [pinRecord, setPinRecord] = useState<AppPinRecord | null | undefined>(undefined)
+  const [sessionUnlocked, setSessionUnlocked] = useState(() => isAppPinUnlockedForSession())
+  const hiddenAtRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    setPinRecord(loadAppPin())
+  }, [])
+
+  useEffect(() => {
+    if (!pinRecord) return
+    hiddenAtRef.current = document.hidden ? Date.now() : null
+    const lockNow = () => {
+      clearAppPinUnlockedSession()
+      window.location.reload()
+    }
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now()
+        if (pinRecord.autoLockMinutes === 0) lockNow()
+        return
+      }
+      const hiddenAt = hiddenAtRef.current
+      hiddenAtRef.current = null
+      if (
+        hiddenAt !== null &&
+        Date.now() - hiddenAt >= pinRecord.autoLockMinutes * 60_000
+      ) {
+        lockNow()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [pinRecord])
+
+  if (pinRecord === undefined) {
+    return <div class="app-pin-screen" aria-busy="true" />
+  }
+
+  if (pinRecord && !sessionUnlocked) {
+    return (
+      <PinLockScreen
+        record={pinRecord}
+        language={loadPreferences().language}
+        onUnlock={() => {
+          markAppPinUnlockedForSession()
+          setSessionUnlocked(true)
+          window.location.reload()
+        }}
+      />
+    )
+  }
+
+  return <UnlockedApp />
+}
+
+function UnlockedApp() {
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences())
   const prefsRef = useRef<UserPreferences>(prefs)
   prefsRef.current = prefs
@@ -176,6 +245,14 @@ export function App() {
     supported: false,
   })
   const [persisted, setPersisted] = useState(false)
+  const [privacyStats, setPrivacyStats] = useState<PrivacyDataStats>({
+    messages: 0,
+    summaries: 0,
+    audioBlobs: 0,
+    memoryFacts: 0,
+  })
+  const [chatEncryptionStatus, setChatEncryptionStatus] =
+    useState<ChatEncryptionStatus>('pending')
   const [components, setComponents] = useState<ComponentDescriptor[]>([])
   const [cacheEpoch, setCacheEpoch] = useState(1)
   const [activeDevice, setActiveDevice] = useState<'webgpu' | 'wasm'>('wasm')
@@ -431,6 +508,7 @@ export function App() {
   // Pause rendering automatically when browser tab is backgrounded
   useEffect(() => {
     if (typeof document === 'undefined') return
+    setTabHidden(document.hidden)
     const onVisibilityChange = () => setTabHidden(document.hidden)
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
@@ -527,6 +605,16 @@ export function App() {
     setPersisted(isPers)
   }, [])
 
+  const refreshPrivacyStats = useCallback(async () => {
+    const [messages, summaries, audioBlobs, memoryFacts] = await Promise.all([
+      db.messages.count(),
+      db.summaries.count(),
+      db.audioBlobs.count(),
+      db.memory_facts.count(),
+    ])
+    setPrivacyStats({ messages, summaries, audioBlobs, memoryFacts })
+  }, [])
+
   const appendMessage = useCallback(
     async (
       convId: string,
@@ -570,6 +658,27 @@ export function App() {
       setStatus(onboardingRef.current?.getState().degradedMode ? 'degraded' : 'ready')
     }
   }, [characterAdapter])
+
+  const handleDeleteMessage = useCallback(async (messageId: string) => {
+    const message = messagesRef.current.find((item) => item.id === messageId)
+    if (!message) return
+
+    if (!isAnonymousChat) {
+      await db.messages.delete(messageId)
+      if (message.audioBlobId) await db.audioBlobs.delete(message.audioBlobId)
+    }
+    if (activeSpeechMsgIdRef.current === messageId) stopSpeechPlayback()
+    if (playbackRef.current?.getState().activeMessageId === messageId) playbackRef.current.stop()
+    ephemeralAudioBlobsRef.current.delete(messageId)
+    setMessages((previous) => {
+      const next = previous.filter((item) => item.id !== messageId)
+      messagesRef.current = next
+      return next
+    })
+    await assemblerRef.current?.invalidate()
+    setCacheEpoch(assemblerRef.current?.getEpoch() ?? 1)
+    if (!isAnonymousChat) await refreshPrivacyStats()
+  }, [isAnonymousChat, refreshPrivacyStats, stopSpeechPlayback])
 
   const startSpeechPlayback = useCallback(
     async (msg: DbMessage, startRatio = 0) => {
@@ -831,7 +940,15 @@ export function App() {
       const llm = llmRef.current!
       const machine = onboardingRef.current!
       const currentPrefs = loadPreferences()
-      const apiKey = loadApiKey()
+      let apiKey: string
+      try {
+        apiKey = await loadApiKey()
+      } catch {
+        machine.enableDegradedMode()
+        setStatus('degraded')
+        setGlobalError(t(currentPrefs.language, 'settings.model.apiKeyStorageError'))
+        return
+      }
 
       cancelDeferredBackgroundAi()
       setPendingImages([])
@@ -1063,6 +1180,17 @@ export function App() {
         .equals(conv.id)
         .sortBy('createdAt')
       setMessages(existingMessages)
+
+      void migrateChatTextAtRest(db)
+        .then(() => {
+          if (mounted) setChatEncryptionStatus('active')
+        })
+        .catch(() => {
+          if (mounted) {
+            setChatEncryptionStatus('error')
+            setGlobalError(t(prefs.language, 'storage.encryptionError'))
+          }
+        })
 
       const activeFacts = await memoryBankRef.current!.getActive()
       setFacts(activeFacts)
@@ -2603,7 +2731,8 @@ export function App() {
     setSettingsTab('base')
     setSettingsOpen(true)
     void refreshComponentsAndStorage()
-  }, [refreshComponentsAndStorage])
+    void refreshPrivacyStats()
+  }, [refreshComponentsAndStorage, refreshPrivacyStats])
   const handleWakeClick = useCallback(() => {
     void wakeModel()
   }, [wakeModel])
@@ -2618,7 +2747,9 @@ export function App() {
   const handleOpenComponentsTab = useCallback(() => {
     setSettingsTab('components')
     setSettingsOpen(true)
-  }, [])
+    void refreshComponentsAndStorage()
+    void refreshPrivacyStats()
+  }, [refreshComponentsAndStorage, refreshPrivacyStats])
   const handleContinueDegraded = useCallback(() => {
     onboardingRef.current!.enableDegradedMode()
     setInitialBootPending(false)
@@ -2638,7 +2769,9 @@ export function App() {
     contextBudget.utilization >= 0.65
 
   return (
-    <div class={`app-shell${gpuDecision.softenVisualEffects ? ' gpu-busy' : ''}`}>
+    <div
+      class={`app-shell${gpuDecision.softenVisualEffects ? ' gpu-busy' : ''}${tabHidden && prefs.privacyBlurBackground ? ' privacy-blurred' : ''}`}
+    >
       <Header
         language={prefs.language}
         characterName={activeCharacter?.name ?? 'Luna'}
@@ -2714,6 +2847,9 @@ export function App() {
             language={prefs.language}
             onTogglePlay={handleTogglePlayClick}
             onSeek={handleSeek}
+            onDeleteMessage={(messageId) => {
+              void handleDeleteMessage(messageId)
+            }}
           />
 
           {trisOpen && (
@@ -2986,6 +3122,8 @@ export function App() {
             components={components}
             storage={storage}
             persisted={persisted}
+            privacyStats={privacyStats}
+            chatEncryptionStatus={chatEncryptionStatus}
             capabilities={capabilities}
             cacheEpoch={cacheEpoch}
             activeDevice={activeDevice}
@@ -3064,13 +3202,17 @@ export function App() {
               })
             }}
             onDeleteChat={() => {
-              void clearAllConversations(db).then(handleNewChat)
+              void clearAllConversations(db).then(async () => {
+                await handleNewChat()
+                await Promise.all([refreshPrivacyStats(), refreshComponentsAndStorage()])
+              })
             }}
             onClearAll={() => {
               void clearAllData(db).then(async () => {
                 await assemblerRef.current!.dispose()
                 setFacts([])
                 await handleNewChat()
+                await Promise.all([refreshPrivacyStats(), refreshComponentsAndStorage()])
                 setSettingsOpen(false)
               })
             }}

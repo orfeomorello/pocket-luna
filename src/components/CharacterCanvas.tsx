@@ -144,21 +144,10 @@ const SCENE_OPTIONS = [
   { id: 'library' as StageSceneId, icon: '📚', i18nKey: 'stage.scene.library' },
   { id: 'rooftop' as StageSceneId, icon: '🌃', i18nKey: 'stage.scene.rooftop' },
   { id: 'pizzeria' as StageSceneId, icon: '🍕', i18nKey: 'stage.scene.pizzeria' },
-  { id: 'neutral' as StageSceneId, icon: '✨', i18nKey: 'stage.scene.neutral' },
+  { id: 'neutral' as StageSceneId, icon: '⬜', i18nKey: 'stage.scene.neutral' },
 ] as const
 
-type SceneCategoryId = 'indoor' | 'outdoor' | 'atmosphere'
-
-const SCENE_CATEGORIES: Array<{
-  id: SceneCategoryId
-  icon: string
-  i18nKey: 'stage.category.indoor' | 'stage.category.outdoor' | 'stage.category.atmosphere'
-  sceneIds: StageSceneId[]
-}> = [
-  { id: 'indoor', icon: '🏠', i18nKey: 'stage.category.indoor', sceneIds: ['cafe', 'room', 'library', 'pizzeria'] },
-  { id: 'outdoor', icon: '🌳', i18nKey: 'stage.category.outdoor', sceneIds: ['sakura', 'beach', 'rooftop'] },
-  { id: 'atmosphere', icon: '🌙', i18nKey: 'stage.category.atmosphere', sceneIds: ['neutral'] },
-]
+type SceneMenuId = 'environments' | 'lighting' | 'weather' | 'sounds'
 
 const TIME_OPTIONS = [
   { id: 'auto' as StageTimeOfDay, icon: '🕒', i18nKey: 'stage.time.auto' },
@@ -179,6 +168,18 @@ const SOUND_OPTIONS = [
   { id: 'cafe' as AmbientSoundId, icon: '☕', i18nKey: 'stage.sound.cafe' },
   { id: 'ocean' as AmbientSoundId, icon: '🌊', i18nKey: 'stage.sound.ocean' },
 ] as const
+
+const SCENE_MENUS: Array<{
+  id: SceneMenuId
+  icon: string
+  i18nKey: 'stage.menu.environments' | 'stage.menu.lighting' | 'stage.menu.weather' | 'stage.menu.sounds'
+  optionCount: number
+}> = [
+  { id: 'environments', icon: '🏞️', i18nKey: 'stage.menu.environments', optionCount: SCENE_OPTIONS.length },
+  { id: 'lighting', icon: '☀️', i18nKey: 'stage.menu.lighting', optionCount: TIME_OPTIONS.length },
+  { id: 'weather', icon: '🌧️', i18nKey: 'stage.menu.weather', optionCount: WEATHER_OPTIONS.length },
+  { id: 'sounds', icon: '🎧', i18nKey: 'stage.menu.sounds', optionCount: SOUND_OPTIONS.length },
+]
 
 const RAIN_DROPS = [
   { left: '6%', delay: '-0.1s', dur: '0.85s' },
@@ -300,12 +301,12 @@ export const CharacterCanvas = memo(function CharacterCanvas({
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [activeSceneCategory, setActiveSceneCategory] = useState<SceneCategoryId | null>(null)
+  const [activeSceneMenu, setActiveSceneMenu] = useState<SceneMenuId | null>(null)
   const [intentsOpen, setIntentsOpen] = useState(false)
   const [musicOpen, setMusicOpen] = useState(false)
-  const activeCategory = useMemo(
-    () => SCENE_CATEGORIES.find((category) => category.id === activeSceneCategory) ?? null,
-    [activeSceneCategory],
+  const activeMenu = useMemo(
+    () => SCENE_MENUS.find((menu) => menu.id === activeSceneMenu) ?? null,
+    [activeSceneMenu],
   )
   const musicSupported = useMemo(() => isOpusSupported(), [])
   const [effectiveTime, setEffectiveTime] = useState<ResolvedTimeOfDay>(() =>
@@ -847,21 +848,22 @@ export const CharacterCanvas = memo(function CharacterCanvas({
             role="dialog"
             aria-label={t(language, 'stage.scenePicker')}
           >
-            {activeCategory ? (
+            {activeMenu ? (
               <>
                 <button
                   type="button"
                   class="scene-browser-back"
-                  onClick={() => setActiveSceneCategory(null)}
-                  aria-label={t(language, 'stage.category.back')}
+                  onClick={() => setActiveSceneMenu(null)}
+                  aria-label={t(language, 'stage.menu.back')}
                 >
                   <span aria-hidden="true">←</span>
-                  <span>{t(language, 'stage.category.back')}</span>
+                  <span>{t(language, 'stage.menu.back')}</span>
                 </button>
-                <div class="scene-popover-title">{t(language, activeCategory.i18nKey)}</div>
-                <div class="scene-grid">
-                  {SCENE_OPTIONS.filter((option) => activeCategory.sceneIds.includes(option.id)).map(
-                    (option) => (
+                <div class="scene-popover-title">{t(language, activeMenu.i18nKey)}</div>
+
+                {activeMenu.id === 'environments' && (
+                  <div class="scene-grid">
+                    {SCENE_OPTIONS.map((option) => (
                       <button
                         key={option.id}
                         type="button"
@@ -871,86 +873,79 @@ export const CharacterCanvas = memo(function CharacterCanvas({
                         <span>{option.icon}</span>
                         <span>{t(language, option.i18nKey)}</span>
                       </button>
-                    ),
-                  )}
-                </div>
+                    ))}
+                  </div>
+                )}
 
-                {activeCategory.id === 'atmosphere' && (
-                  <>
-                    <div class="scene-control-section">
-                      <div class="scene-popover-title">{t(language, 'stage.timeLabel')}</div>
-                      <div class="scene-grid">
-                        {TIME_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            class={`scene-chip${timeOfDay === opt.id ? ' active' : ''}`}
-                            onClick={() => onSelectTimeOfDay(opt.id)}
-                          >
-                            <span>{opt.icon}</span>
-                            <span>{t(language, opt.i18nKey)}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                {activeMenu.id === 'lighting' && (
+                  <div class="scene-grid">
+                    {TIME_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        class={`scene-chip${timeOfDay === opt.id ? ' active' : ''}`}
+                        onClick={() => onSelectTimeOfDay(opt.id)}
+                      >
+                        <span>{opt.icon}</span>
+                        <span>{t(language, opt.i18nKey)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-                    {onSelectWeather && (
-                      <div class="scene-control-section">
-                        <div class="scene-popover-title">{t(language, 'stage.weatherLabel')}</div>
-                        <div class="scene-grid three-col">
-                          {WEATHER_OPTIONS.map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              class={`scene-chip${weather === opt.id ? ' active' : ''}`}
-                              onClick={() => onSelectWeather(opt.id)}
-                            >
-                              <span>{opt.icon}</span>
-                              <span>{t(language, opt.i18nKey)}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                {activeMenu.id === 'weather' && onSelectWeather && (
+                  <div class="scene-grid three-col">
+                    {WEATHER_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        class={`scene-chip${weather === opt.id ? ' active' : ''}`}
+                        onClick={() => onSelectWeather(opt.id)}
+                      >
+                        <span>{opt.icon}</span>
+                        <span>{t(language, opt.i18nKey)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-                    {onSelectAmbientSound && (
-                      <div class="scene-control-section">
-                        <div class="scene-popover-title">{t(language, 'stage.soundLabel')}</div>
-                        <div class="scene-grid">
-                          {SOUND_OPTIONS.map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              class={`scene-chip${ambientSound === opt.id ? ' active' : ''}`}
-                              onClick={() => onSelectAmbientSound(opt.id)}
-                            >
-                              <span>{opt.icon}</span>
-                              <span>{t(language, opt.i18nKey)}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </>
+                {activeMenu.id === 'sounds' && onSelectAmbientSound && (
+                  <div class="scene-grid">
+                    {SOUND_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        class={`scene-chip${ambientSound === opt.id ? ' active' : ''}`}
+                        onClick={() => onSelectAmbientSound(opt.id)}
+                      >
+                        <span>{opt.icon}</span>
+                        <span>{t(language, opt.i18nKey)}</span>
+                      </button>
+                    ))}
+                  </div>
                 )}
               </>
             ) : (
               <>
                 <div class="scene-popover-title">{t(language, 'stage.scenePicker')}</div>
-                <div class="scene-category-grid">
-                  {SCENE_CATEGORIES.map((category) => (
+                <div class="scene-menu-grid">
+                  {SCENE_MENUS.filter(
+                    (menu) =>
+                      (menu.id !== 'weather' || onSelectWeather) &&
+                      (menu.id !== 'sounds' || onSelectAmbientSound),
+                  ).map((menu) => (
                     <button
-                      key={category.id}
+                      key={menu.id}
                       type="button"
-                      class="scene-category-card"
-                      onClick={() => setActiveSceneCategory(category.id)}
+                      class="scene-menu-card"
+                      onClick={() => setActiveSceneMenu(menu.id)}
                     >
-                      <span class="scene-category-icon" aria-hidden="true">
-                        {category.icon}
+                      <span class="scene-menu-icon" aria-hidden="true">
+                        {menu.icon}
                       </span>
-                      <span class="scene-category-label">{t(language, category.i18nKey)}</span>
-                      <span class="scene-category-count" aria-hidden="true">
-                        {category.sceneIds.length}
+                      <span class="scene-menu-label">{t(language, menu.i18nKey)}</span>
+                      <span class="scene-menu-count" aria-hidden="true">
+                        {menu.optionCount}
                       </span>
                     </button>
                   ))}
@@ -965,7 +960,7 @@ export const CharacterCanvas = memo(function CharacterCanvas({
           class={`scene-picker-btn${menuOpen ? ' open' : ''}`}
           onClick={() => {
             setIntentsOpen(false)
-            setActiveSceneCategory(null)
+            setActiveSceneMenu(null)
             setMenuOpen((v) => !v)
           }}
           aria-expanded={menuOpen}
