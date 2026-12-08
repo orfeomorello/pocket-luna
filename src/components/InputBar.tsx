@@ -73,6 +73,7 @@ export const InputBar = memo(function InputBar({
   const lastSeqRef = useRef<number>(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const inputBarRef = useRef<HTMLDivElement>(null)
+  const pushedHistoryRef = useRef(false)
   const internalKeyboardActive = internalKeyboardEnabled && !internalKeyboardLoadFailed
 
   useEffect(() => {
@@ -111,6 +112,38 @@ export const InputBar = memo(function InputBar({
     document.addEventListener('pointerdown', handleOutsidePointerDown, true)
     return () => document.removeEventListener('pointerdown', handleOutsidePointerDown, true)
   }, [internalKeyboardOpen])
+
+  useEffect(() => {
+    if (!internalKeyboardOpen || !internalKeyboardActive || typeof window === 'undefined') return
+    if (!pushedHistoryRef.current) {
+      try {
+        window.history.pushState({ internalKeyboard: true }, '')
+        pushedHistoryRef.current = true
+      } catch {
+        // Ignore history errors in restricted environments
+      }
+    }
+
+    const handlePopState = () => {
+      if (!pushedHistoryRef.current) return
+      pushedHistoryRef.current = false
+      setInternalKeyboardOpen(false)
+      textareaRef.current?.blur()
+    }
+
+    window.addEventListener('popstate', handlePopState)
+    return () => {
+      window.removeEventListener('popstate', handlePopState)
+      if (pushedHistoryRef.current) {
+        pushedHistoryRef.current = false
+        try {
+          window.history.back()
+        } catch {
+          // Ignore history errors
+        }
+      }
+    }
+  }, [internalKeyboardActive, internalKeyboardOpen])
 
   useEffect(() => {
     setDraft('')
