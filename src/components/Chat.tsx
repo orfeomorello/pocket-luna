@@ -4,7 +4,13 @@ import type { PlaybackState } from '../audio/audioPlayback'
 import type { DbMessage } from '../db/database'
 import { t, type Language } from '../utils/i18n'
 import { MessageBubble } from './MessageBubble'
-import { computeNextAutoScroll } from './chatScroll'
+import {
+  computeNextAutoScroll,
+  isTouchDrag,
+  mergeScrollIntent,
+  shouldRunScheduledScroll,
+  type ScrollIntent,
+} from './chatScroll'
 import { canRegenerateMessageAt } from './messageActions'
 
 const INITIAL_VISIBLE_MESSAGES = 40
@@ -141,7 +147,11 @@ export const Chat = memo(function Chat({
   const scrollRafRef = useRef<number | null>(null)
   const scrollSettleRafRef = useRef<number | null>(null)
   const nearBottomRef = useRef(true)
-  const userTouchingRef = useRef(false)
+  /** True while the finger is actually dragging the conversation (not just resting on it). */
+  const userDraggingRef = useRef(false)
+  const touchStartYRef = useRef(0)
+  /** Pending scroll request: 'force' wins over 'follow' and is never dropped. */
+  const pendingIntentRef = useRef<ScrollIntent>('none')
   const lastScrollTopRef = useRef(0)
   const prevLastMessageIdRef = useRef<string | undefined>(undefined)
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_MESSAGES)
@@ -153,56 +163,63 @@ export const Chat = memo(function Chat({
     [hiddenCount, messages],
   )
 
-  const { followBottom, forceScrollToBottom, cancelScheduledScroll, scrollToBottomNow } =
-    useMemo(() => {
-      const cancel = () => {
-        if (scrollRafRef.current !== null) {
-          cancelAnimationFrame(scrollRafRef.current)
-          scrollRafRef.current = null
-        }
-        if (scrollSettleRafRef.current !== null) {
-          cancelAnimationFrame(scrollSettleRafRef.current)
-          scrollSettleRafRef.current = null
-        }
+  const { followBottom, forceScrollToBottom, cancelScheduledScroll } = useMemo(() => {
+    const cancel = () => {
+      pendingIntentRef.current = 'none'
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = null
       }
-
-      const toBottomNow = (el: HTMLDivElement) => {
-        el.scrollTop = el.scrollHeight
-        lastScrollTopRef.current = el.scrollTop
+      if (scrollSettleRafRef.current !== null) {
+        cancelAnimationFrame(scrollSettleRafRef.current)
+        scrollSettleRafRef.current = null
       }
+    }
 
-      const schedule = (force: boolean) => {
-        if (force) {
-          nearBottomRef.current = true
-        } else if (!nearBottomRef.current || userTouchingRef.current) {
+    const toBottomNow = (el: HTMLDivElement) => {
+      el.scrollTop = el.scrollHeight
+      lastScrollTopRef.current = el.scrollTop
+    }
+
+    const schedule = (intent: ScrollIntent) => {
+      if (intent === 'force') {
+        // The user just sent a message: the bottom must be shown no matter what,
+        // so this re-attaches the follow and upgrades any pending scroll.
+        nearBottomRef.current = true
+        pendingIntentRef.current = 'force'
+      } else {
+        if (!nearBottomRef.current || userDraggingRef.current) return
+        pendingIntentRef.current = mergeScrollIntent(pendingIntentRef.current, 'follow')
+      }
+      if (scrollRafRef.current !== null) return
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null
+        const runIntent = pendingIntentRef.current
+        pendingIntentRef.current = 'none'
+        if (!shouldRunScheduledScroll(runIntent, nearBottomRef.current, userDraggingRef.current)) {
           return
         }
-        if (scrollRafRef.current !== null) return
-        scrollRafRef.current = requestAnimationFrame(() => {
-          scrollRafRef.current = null
-          if (!force && (!nearBottomRef.current || userTouchingRef.current)) return
-          const el = scrollRef.current
-          if (!el) return
-          toBottomNow(el)
-          if (scrollSettleRafRef.current !== null) {
-            cancelAnimationFrame(scrollSettleRafRef.current)
-          }
-          scrollSettleRafRef.current = requestAnimationFrame(() => {
-            scrollSettleRafRef.current = null
-            if (!nearBottomRef.current || userTouchingRef.current) return
-            const current = scrollRef.current
-            if (current) toBottomNow(current)
-          })
+        const el = scrollRef.current
+        if (!el) return
+        toBottomNow(el)
+        if (scrollSettleRafRef.current !== null) {
+          cancelAnimationFrame(scrollSettleRafRef.current)
+        }
+        scrollSettleRafRef.current = requestAnimationFrame(() => {
+          scrollSettleRafRef.current = null
+          if (!nearBottomRef.current || userDraggingRef.current) return
+          const current = scrollRef.current
+          if (current) toBottomNow(current)
         })
-      }
+      })
+    }
 
-      return {
-        followBottom: () => schedule(false),
-        forceScrollToBottom: () => schedule(true),
-        cancelScheduledScroll: cancel,
-        scrollToBottomNow: toBottomNow,
-      }
-    }, [])
+    return {
+      followBottom: () => schedule('follow'),
+      forceScrollToBottom: () => schedule('force'),
+      cancelScheduledScroll: cancel,
+    }
+  }, [])
 
   const currentConvId = messages[0]?.conversationId
   useEffect(() => {
@@ -234,48 +251,65 @@ export const Chat = memo(function Chat({
       }
     }
 
-    const onWheel = (e: WheelEvent) => {
-      if (e.deltaY < 0) {
-        nearBottomRef.current = false
-        cancelScheduledScroll()
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartYRef.current = e.touches[0]?.clientY ?? 0
+      userDraggingRef.current = false
+    }
+
+    const onTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY
+      if (y === undefined) return
+      if (isTouchDrag(touchStartYRef.current, y)) {
+        userDraggingRef.current = true
       }
     }
 
-    const onTouchStart = () => {
-      userTouchingRef.current = true
-      cancelScheduledScroll()
-    }
-
     const onTouchEnd = () => {
-      userTouchingRef.current = false
+      userDraggingRef.current = false
     }
 
     el.addEventListener('scroll', onScroll, { passive: true })
-    el.addEventListener('wheel', onWheel, { passive: true })
     el.addEventListener('touchstart', onTouchStart, { passive: true })
-    el.addEventListener('touchend', onTouchEnd, { passive: true })
-    el.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: true })
+    // Bound on the window: a finger released outside the chat (e.g. on the input
+    // bar) must still clear the drag flag, otherwise the follow stays dead.
+    window.addEventListener('touchend', onTouchEnd, { passive: true, capture: true })
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true, capture: true })
 
     let ro: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
-        if (nearBottomRef.current && !userTouchingRef.current) {
-          scrollToBottomNow(el)
+        if (nearBottomRef.current && !userDraggingRef.current) {
+          followBottom()
         }
       })
       ro.observe(el)
     }
 
+    // Any content growth inside the chat (streamed tokens, a bubble that swaps
+    // the streaming placeholder, an expanded transcript) must keep the view on
+    // the bottom, not only the token callback.
+    let mo: MutationObserver | null = null
+    if (typeof MutationObserver !== 'undefined') {
+      mo = new MutationObserver(() => {
+        if (nearBottomRef.current && !userDraggingRef.current) {
+          followBottom()
+        }
+      })
+      mo.observe(el, { childList: true, subtree: true, characterData: true })
+    }
+
     return () => {
       el.removeEventListener('scroll', onScroll)
-      el.removeEventListener('wheel', onWheel)
       el.removeEventListener('touchstart', onTouchStart)
-      el.removeEventListener('touchend', onTouchEnd)
-      el.removeEventListener('touchcancel', onTouchEnd)
+      el.removeEventListener('touchmove', onTouchMove)
+      window.removeEventListener('touchend', onTouchEnd, { capture: true })
+      window.removeEventListener('touchcancel', onTouchEnd, { capture: true })
       ro?.disconnect()
+      mo?.disconnect()
       cancelScheduledScroll()
     }
-  }, [cancelScheduledScroll, scrollToBottomNow])
+  }, [cancelScheduledScroll, followBottom])
 
   const lastMessage = messages[messages.length - 1]
   const lastMessageId = lastMessage?.id

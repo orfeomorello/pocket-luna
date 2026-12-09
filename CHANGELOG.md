@@ -1,9 +1,7 @@
 # Changelog
 
 ## Unreleased
-- Replaced the `simple-keyboard` layout with a **custom, zero-dependency, mobile-first internal chat keyboard** (`src/components/InternalKeyboard.tsx`, `src/components/internalKeyboardLayout.ts`), lazily code-split so it is only fetched when actually opened. Includes max 10 keys/row QWERTY (IT/EN/JA) + `?123` / `=\<` symbol layers + Japanese 12-key kana keypad (`゛゜` dakuten/small-kana cycling and multi-tap/slide-to-pick), a 1-tap quick bar (Italian accents `à è é ì ò ù '` / punctuation), enlarged keycap press preview, slide-to-correct & release-to-commit, long-press accent popups, hold-to-repeat backspace, smart auto-capitalization, and double-space-to-period.
-- Added the **"Tastiera interna per la chat"** switch under `Settings → Privacy` (`privacyInternalKeyboard`, **disabled by default**). When enabled, the message field uses `inputMode="none"` so the system keyboard never appears on mobile, and the built-in keyboard opens on focus.
-- Added the matching IT/EN/JA strings (`input.keyboard*`, `settings.privacy.keyboard*`) and preference-persistence & keyboard-layout tests.
+- Fixed the chat viewport losing the bottom while a reply is streaming (the "I have to scroll it myself" symptom): the forced scroll on send is no longer dropped when a scroll was already scheduled, a finger released outside the chat no longer leaves the follow disabled, and small upward movements (trackpad twitch / finger tremor) no longer detach it. The bottom zone is now 120 px (`AUTO_SCROLL_REATTACH_PX`) instead of 32 px, and a `MutationObserver` keeps the view on the bottom for any content growth, not only for streamed tokens.
 
 ## 0.3.0 — 2026-12-03
 - Removed `LiquidAI/LFM3-Omni-2B-ONNX` (`src/ai/lfm3Omni/`) and integrated **`onnx-community/gemma-4-E2B-it-qat-mobile-ONNX`** (default, ~2.57 GB) and **`onnx-community/gemma-4-E2B-it-ONNX`** (Advanced desktop/FP32) via `@huggingface/transformers@4.3.2` (`Gemma4ForConditionalGeneration` + `AutoProcessor`).
