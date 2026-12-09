@@ -3,6 +3,7 @@ import {
   cleanAsrTranscript,
   normalizeResponse,
   parseEmotionMarker,
+  repairPromptLeakText,
   sanitizeTextForSpeech,
 } from '../responseNormalizer'
 
@@ -39,6 +40,15 @@ describe('responseNormalizer', () => {
     const leak = normalizeResponse(l0, l0)
     expect(leak.needsRegenerate).toBe(true)
     expect(leak.reason).toBe('prompt_leak')
+  })
+
+  it('repairs a prompt leak by keeping the reply before the leaked system prompt', () => {
+    const l0 = 'Sei Luna, una ragazza italiana di 22 anni, dolce, un po teasing, empatica e giocosa.'
+    const leaky = `Certo, tesoro! ${l0} E ora facciamo finta di niente.`
+    const repaired = repairPromptLeakText(leaky, l0)
+    expect(repaired).toBe('Certo, tesoro!')
+    expect(normalizeResponse(repaired ?? '', l0).needsRegenerate).toBe(false)
+    expect(repairPromptLeakText(l0, l0)).toBeNull()
   })
 
   it('strips leaked chat-template turn markers like user\\n... or <|im_start|>', () => {

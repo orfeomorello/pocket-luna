@@ -163,13 +163,9 @@ export function buildIncrementalInputIds(
   const effectiveDelta = eosAlreadyCached ? deltaTokens.slice(1) : deltaTokens
   if (effectiveDelta.length === 0) return null
 
-  const fullInputIds = new Array<bigint>(cachedPrefix.length + effectiveDelta.length)
-  for (let i = 0; i < cachedPrefix.length; i++) {
-    fullInputIds[i] = cachedPrefix[i]!
-  }
-  for (let i = 0; i < effectiveDelta.length; i++) {
-    fullInputIds[cachedPrefix.length + i] = effectiveDelta[i]!
-  }
+  // Native slice/concat are memcpy-style operations in V8 vs per-index JS loops;
+  // on a 4k-token prompt this runs on every turn while the user is already typing.
+  const fullInputIds = cachedPrefix.concat(effectiveDelta)
 
   return {
     fullInputIds,

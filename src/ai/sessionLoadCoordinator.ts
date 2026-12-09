@@ -1,6 +1,15 @@
 const ONNX_WEIGHT_FILE_RE = /\.onnx(?:_data(?:_\d+)?)?(?:\?.*)?$/i
 const DTYPE_SUFFIX_RE = /(?:_(?:q4f16|q2f16|fp16|fp32|q4|int8|uint8|quantized|bnb4))+$/i
 
+/** Pause between ONNX sessions so GC can reclaim multi-GB Uint8Arrays before the next one. */
+export const SESSION_GC_YIELD_CONSTRAINED_MS = 150
+export const SESSION_GC_YIELD_DESKTOP_MS = 40
+
+/** Mobile/low-RAM devices need the full GC window; desktop boots ~330 ms faster. */
+export function getSessionGcYieldMs(constrainedDevice: boolean): number {
+  return constrainedDevice ? SESSION_GC_YIELD_CONSTRAINED_MS : SESSION_GC_YIELD_DESKTOP_MS
+}
+
 /**
  * Maps an ONNX model or external-data URL/path to its canonical session group name
  * (e.g. `.../decoder_model_merged_q4f16.onnx_data` -> `'decoder_model_merged'`).

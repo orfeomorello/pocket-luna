@@ -62,18 +62,102 @@ export const DEFAULT_MODEL_ID = 'onnx-community/gemma-4-E2B-it-ONNX'
 export const MOBILE_LIGHT_MODEL_ID = 'onnx-community/gemma-4-E2B-it-qat-mobile-ONNX'
 export const DESKTOP_MODEL_ID = DEFAULT_MODEL_ID
 
-export function getDefaultModelForDevice(mobile = isMobileDevice()): {
+export type DeviceTier = 'low' | 'mid' | 'high'
+
+export interface DeviceResources {
+  mobile: boolean
+  /** `navigator.deviceMemory` in GB, when the browser exposes it. */
+  deviceMemoryGb: number | null
+  /** `navigator.hardwareConcurrency`, when exposed. */
+  cores: number | null
+  hasWebGpu: boolean
+}
+
+export interface DeviceDefaults {
   llmModelId: string
   llmDtype: LlmDtype
   contextBudgetTokens: number
+  keepRecentMessages: number
+  maxNewTokens: number
   backgroundMemoryMode: BackgroundMemoryMode
-} {
+  compactThreshold: number
+  preferredDevice: PreferredDevice
+}
+
+export function readDeviceResources(): DeviceResources {
+  if (typeof navigator === 'undefined') {
+    return { mobile: false, deviceMemoryGb: null, cores: null, hasWebGpu: false }
+  }
+  const nav = navigator as Navigator & { deviceMemory?: number }
   return {
+    mobile: isMobileDevice(),
+    deviceMemoryGb: typeof nav.deviceMemory === 'number' && nav.deviceMemory > 0 ? nav.deviceMemory : null,
+    cores: nav.hardwareConcurrency > 0 ? nav.hardwareConcurrency : null,
+    hasWebGpu: Boolean((nav as Navigator & { gpu?: unknown }).gpu),
+  }
+}
+
+/** Pure classification so it can be tested with synthetic hardware profiles. */
+export function resolveDeviceTier(resources: DeviceResources): DeviceTier {
+  const mem = resources.deviceMemoryGb
+  if (resources.mobile) {
+    return mem === null || mem <= 6 ? 'low' : 'mid'
+  }
+  // Unknown RAM on desktop keeps the historical 4096-token default.
+  if (mem === null) return 'high'
+  if (mem <= 4) return 'low'
+  if (mem <= 8 || (resources.cores !== null && resources.cores <= 4)) return 'mid'
+  return 'high'
+}
+
+const DEVICE_DEFAULTS: Record<DeviceTier, DeviceDefaults> = {
+  low: {
     llmModelId: DEFAULT_MODEL_ID,
     llmDtype: 'q4f16',
-    contextBudgetTokens: mobile ? 2048 : 4096,
-    backgroundMemoryMode: mobile ? 'sleep-60s' : 'keep-alive',
-  }
+    contextBudgetTokens: 2048,
+    keepRecentMessages: 6,
+    maxNewTokens: 256,
+    backgroundMemoryMode: 'sleep-60s',
+    compactThreshold: 0.75,
+    preferredDevice: 'auto',
+  },
+  mid: {
+    llmModelId: DEFAULT_MODEL_ID,
+    llmDtype: 'q4f16',
+    contextBudgetTokens: 3072,
+    keepRecentMessages: 12,
+    maxNewTokens: 512,
+    backgroundMemoryMode: 'keep-alive',
+    compactThreshold: 0.75,
+    preferredDevice: 'auto',
+  },
+  high: {
+    llmModelId: DEFAULT_MODEL_ID,
+    llmDtype: 'q4f16',
+    contextBudgetTokens: 4096,
+    keepRecentMessages: 16,
+    maxNewTokens: 512,
+    backgroundMemoryMode: 'keep-alive',
+    compactThreshold: 0.75,
+    preferredDevice: 'auto',
+  },
+}
+
+export function getDeviceDefaults(resources: DeviceResources = readDeviceResources()): DeviceDefaults {
+  return { ...DEVICE_DEFAULTS[resolveDeviceTier(resources)] }
+}
+
+/**
+ * Backwards-compatible helper used by tests and simple callers that only know
+ * whether the device is mobile. Full apps should use `getDeviceDefaults()`.
+ */
+export function getDefaultModelForDevice(mobile = isMobileDevice()): DeviceDefaults {
+  return getDeviceDefaults({
+    mobile,
+    deviceMemoryGb: null,
+    cores: null,
+    hasWebGpu: true,
+  })
 }
 
 export interface ModelCacheMarker {
@@ -358,7 +442,7 @@ export function clearApiKey(): Promise<void> {
 }
 
 export function loadPreferences(): UserPreferences {
-  const deviceDefaults = getDefaultModelForDevice()
+  const deviceDefaults = getDeviceDefaults()
   const detectedLanguage = detectBrowserLanguage()
   try {
     if (typeof localStorage === 'undefined') {
@@ -428,8 +512,17 @@ export function clearPreferencesStorage(): void {
   }
 }
 
-export function resetPreferences(): UserPreferences {
-  const fresh = { ...DEFAULT_PREFERENCES }
+/**
+ * Factory reset. Uses resource-aware defaults and lets callers preserve the
+ * state that must survive a reset (onboarding, chosen model, encrypted API key
+ * config, cache markers, active character) so it never triggers a re-download.
+ */
+export function resetPreferences(preserve: Partial<UserPreferences> = {}): UserPreferences {
+  const fresh: UserPreferences = {
+    ...DEFAULT_PREFERENCES,
+    ...getDeviceDefaults(),
+    ...preserve,
+  }
   savePreferences(fresh)
   return fresh
 }

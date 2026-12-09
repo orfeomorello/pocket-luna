@@ -45,6 +45,42 @@ export interface OrtWebGpuSessionOptions {
   executionProviders: Array<{ name: 'webgpu'; device: unknown }>
 }
 
+/**
+ * Proactive device-loss signal. `GPUDevice.lost` resolves when the browser is
+ * about to kill the GPU process (driver reset, OOM, tab eviction). Reacting here
+ * is much earlier than waiting for the first failed `mapAsync` readback.
+ */
+const deviceLostListeners = new Set<() => void>()
+let webGpuDeviceLost = false
+
+export function onWebGpuDeviceLost(listener: () => void): () => void {
+  deviceLostListeners.add(listener)
+  return () => {
+    deviceLostListeners.delete(listener)
+  }
+}
+
+export function isWebGpuDeviceLost(): boolean {
+  return webGpuDeviceLost
+}
+
+function watchDeviceLoss(device: unknown): void {
+  webGpuDeviceLost = false
+  const withLost = device as { lost?: Promise<unknown> } | null
+  if (!withLost || typeof withLost.lost?.then !== 'function') return
+  const markLost = () => {
+    webGpuDeviceLost = true
+    for (const listener of deviceLostListeners) {
+      try {
+        listener()
+      } catch {
+        // A broken listener must never prevent the others from running.
+      }
+    }
+  }
+  void withLost.lost.then(markLost, markLost)
+}
+
 const OPTIONAL_FEATURES = ['timestamp-query', 'shader-f16'] as const
 
 /** Same limits ORT asks for when it creates the device itself. */
@@ -116,6 +152,7 @@ export async function createMobileSafeWebGpuSessionOptions(): Promise<OrtWebGpuS
     const device = await requestDeviceWithoutSubgroups(adapter)
     if (!device) return null
 
+    watchDeviceLoss(device)
     return { executionProviders: [{ name: 'webgpu', device }] }
   } catch {
     // Fall back to ORT's own device creation rather than failing the load.

@@ -18,9 +18,13 @@ import {
 } from '../utils/appPin'
 import {
   API_PRESETS,
+  getDeviceDefaults,
   loadApiKey,
+  readDeviceResources,
+  resolveDeviceTier,
   saveApiKey,
   type ApiPreset,
+  type DeviceResources,
   type BackgroundMemoryMode,
   type CharacterEngineType,
   type LlmDtype,
@@ -66,6 +70,9 @@ interface SettingsDrawerProps {
   onWakeModel?: () => void
   onClose: () => void
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void
+  /** Reply-token cap actually in use after the GPU guard adapts it. */
+  effectiveMaxNewTokens: number
+  onResetPrefs: () => void
   onOpenCharacter: () => void
   onOpenMemory: () => void
   onDownloadComponent: (id: ComponentId) => void
@@ -274,6 +281,56 @@ function PrivacyProtectionPanel({
   )
 }
 
+/**
+ * Range control with a local draft: dragging only updates the visible value,
+ * and preferences are written once on release. Avoids a localStorage write
+ * (and a full App re-render) on every pointer move.
+ */
+function CommitSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  display,
+  onCommit,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  display?: (value: number) => string
+  onCommit: (value: number) => void
+}) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => {
+    setDraft(value)
+  }, [value])
+
+  return (
+    <div class="field-group" style={{ flex: 1 }}>
+      <label class="field-label">
+        {label} <span style={{ color: 'var(--accent-strong)' }}>{display ? display(draft) : draft}</span>
+      </label>
+      <input
+        type="range"
+        class="field-range"
+        min={min}
+        max={max}
+        step={step}
+        value={draft}
+        onInput={(e) => setDraft(Number((e.target as HTMLInputElement).value))}
+        onChange={(e) => onCommit(Number((e.target as HTMLInputElement).value))}
+      />
+    </div>
+  )
+}
+
+function withCurrentOption(options: number[], current: number): number[] {
+  return options.includes(current) ? options : [...options, current].sort((a, b) => a - b)
+}
+
 export function SettingsDrawer(props: SettingsDrawerProps) {
   const {
     open,
@@ -295,6 +352,8 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
     onWakeModel,
     onClose,
     onUpdatePrefs,
+    effectiveMaxNewTokens,
+    onResetPrefs,
     onOpenCharacter,
     onOpenMemory,
     onDownloadComponent,
@@ -401,6 +460,31 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
     : prefs.llmModelId.includes('qat-mobile')
       ? `Gemma 4 E2B QAT Mobile (${prefs.llmDtype})`
       : `Gemma 4 E2B IT (${prefs.llmDtype})`
+  // Resource-aware defaults: shown in Advanced so the user can apply them to an
+  // existing profile without overwriting choices they made themselves.
+  const deviceResources: DeviceResources = capabilities
+    ? {
+        mobile: capabilities.isMobile,
+        deviceMemoryGb: capabilities.deviceMemoryGb,
+        cores: capabilities.cores,
+        hasWebGpu: capabilities.hasWebGPU,
+      }
+    : readDeviceResources()
+  const deviceTier = resolveDeviceTier(deviceResources)
+  const recommendedDefaults = getDeviceDefaults(deviceResources)
+  const tierLabelKey =
+    deviceTier === 'low'
+      ? 'settings.adv.tier.low'
+      : deviceTier === 'mid'
+        ? 'settings.adv.tier.mid'
+        : 'settings.adv.tier.high'
+  const budgetOptions = withCurrentOption([1024, 2048, 3072, 4096], prefs.contextBudgetTokens)
+  const recentOptions = withCurrentOption([4, 8, 12, 16, 20], prefs.keepRecentMessages)
+  const maxTokenOptions = withCurrentOption(
+    isDraftApiMode ? [128, 256, 512, 1024, 2048, 4096] : [128, 256, 512, 768, 1024],
+    prefs.maxNewTokens,
+  )
+
   const chatEncryptionText =
     chatEncryptionStatus === 'active'
       ? t(lang, 'settings.privacy.encryptionActive')
@@ -508,31 +592,24 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                 />
               </label>
 
-              <div class="field-group">
-                <label class="field-label">
-                  {t(lang, 'settings.volume')}: {Math.round(prefs.volume * 100)}%
-                </label>
-                <input
-                  type="range"
+              <div class="row-wrap">
+                <CommitSlider
+                  label={t(lang, 'settings.volume')}
+                  value={prefs.volume}
                   min={0}
                   max={1}
                   step={0.05}
-                  value={prefs.volume}
-                  onInput={(e) => onUpdatePrefs({ volume: Number((e.target as HTMLInputElement).value) })}
+                  display={(v) => `${Math.round(v * 100)}%`}
+                  onCommit={(volume) => onUpdatePrefs({ volume })}
                 />
-              </div>
-
-              <div class="field-group">
-                <label class="field-label">
-                  {t(lang, 'settings.speed')}: {prefs.speed.toFixed(2)}×
-                </label>
-                <input
-                  type="range"
+                <CommitSlider
+                  label={t(lang, 'settings.speed')}
+                  value={prefs.speed}
                   min={0.7}
                   max={1.4}
                   step={0.05}
-                  value={prefs.speed}
-                  onInput={(e) => onUpdatePrefs({ speed: Number((e.target as HTMLInputElement).value) })}
+                  display={(v) => `${v.toFixed(2)}×`}
+                  onCommit={(speed) => onUpdatePrefs({ speed })}
                 />
               </div>
 
@@ -773,54 +850,104 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
 
           {tab === 'advanced' && (
             <>
-              <div class="row-wrap">
-                <div class="field-group" style={{ flex: 1 }}>
-                  <label class="field-label">{t(lang, 'settings.adv.budget')}</label>
-                  <input
-                    type="number"
-                    class="field-input"
-                    min={1024}
-                    max={4096}
-                    step={256}
-                    value={prefs.contextBudgetTokens}
-                    onChange={(e) =>
-                      onUpdatePrefs({ contextBudgetTokens: Math.max(1024, Math.min(4096, Number((e.target as HTMLInputElement).value))) })
-                    }
-                  />
+              <div class="card-item">
+                <strong>{t(lang, 'settings.adv.deviceProfile')}</strong>
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                  {t(lang, 'settings.adv.deviceProfileBody', {
+                    tier: t(lang, tierLabelKey),
+                    ram: deviceResources.deviceMemoryGb ?? '?',
+                    cores: deviceResources.cores ?? '?',
+                  })}
                 </div>
-                <div class="field-group" style={{ flex: 1 }}>
-                  <label class="field-label">{t(lang, 'settings.adv.keepRecent')}</label>
-                  <input
-                    type="number"
-                    class="field-input"
-                    min={4}
-                    max={20}
-                    value={prefs.keepRecentMessages}
-                    onChange={(e) =>
-                      onUpdatePrefs({ keepRecentMessages: Math.max(4, Math.min(20, Number((e.target as HTMLInputElement).value))) })
-                    }
-                  />
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                  {t(lang, 'settings.adv.recommendedBody', {
+                    budget: recommendedDefaults.contextBudgetTokens,
+                    recent: recommendedDefaults.keepRecentMessages,
+                    max: recommendedDefaults.maxNewTokens,
+                  })}
+                </div>
+                <div class="row-wrap">
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    onClick={() => onUpdatePrefs({ ...recommendedDefaults })}
+                  >
+                    {t(lang, 'settings.adv.applyRecommended')}
+                  </button>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    title={t(lang, 'settings.adv.resetHint')}
+                    onClick={() => {
+                      if (window.confirm(t(lang, 'settings.adv.resetConfirm'))) onResetPrefs()
+                    }}
+                  >
+                    {t(lang, 'settings.adv.resetAll')}
+                  </button>
                 </div>
               </div>
 
-              <div class="field-group">
-                <label class="field-label">{t(lang, 'settings.adv.characterEngine')}</label>
-                <select
-                  class="field-select"
-                  value={prefs.characterEngine}
-                  onChange={(e) =>
-                    onUpdatePrefs({ characterEngine: (e.target as HTMLSelectElement).value as CharacterEngineType })
-                  }
-                >
-                  <option value="iki">Iki (Default, MIT)</option>
-                  <option value="livliv">livliv-dev/player (Secondary)</option>
-                </select>
-                {prefs.characterEngine === 'livliv' && (
-                  <div style={{ fontSize: '0.76rem', color: 'var(--warning)' }}>
-                    {t(lang, 'settings.adv.livlivWarning')}
+              {!isDraftApiMode && (
+                <details class="settings-section" open>
+                  <summary>{t(lang, 'settings.adv.section.context')}</summary>
+                  <div class="row-wrap">
+                    <div class="field-group" style={{ flex: 1 }}>
+                      <label class="field-label">{t(lang, 'settings.adv.budget')}</label>
+                      <select
+                        class="field-select"
+                        value={prefs.contextBudgetTokens}
+                        onChange={(e) =>
+                          onUpdatePrefs({ contextBudgetTokens: Number((e.target as HTMLSelectElement).value) })
+                        }
+                      >
+                        {budgetOptions.map((value) => (
+                          <option key={value} value={value}>
+                            {value}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div class="field-group" style={{ flex: 1 }}>
+                      <label class="field-label">{t(lang, 'settings.adv.keepRecent')}</label>
+                      <select
+                        class="field-select"
+                        value={prefs.keepRecentMessages}
+                        onChange={(e) =>
+                          onUpdatePrefs({ keepRecentMessages: Number((e.target as HTMLSelectElement).value) })
+                        }
+                      >
+                        {recentOptions.map((value) => (
+                          <option key={value} value={value}>
+                            {value}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
-                )}
-              </div>
+                </details>
+              )}
+
+              <details class="settings-section">
+                <summary>{t(lang, 'settings.adv.section.character')}</summary>
+                <div class="field-group">
+                  <label class="field-label">{t(lang, 'settings.adv.characterEngine')}</label>
+                  <select
+                    class="field-select"
+                    value={prefs.characterEngine}
+                    onChange={(e) =>
+                      onUpdatePrefs({ characterEngine: (e.target as HTMLSelectElement).value as CharacterEngineType })
+                    }
+                  >
+                    <option value="iki">Iki (Default, MIT)</option>
+                    <option value="livliv">livliv-dev/player (Secondary)</option>
+                  </select>
+                  {prefs.characterEngine === 'livliv' && (
+                    <div style={{ fontSize: '0.76rem', color: 'var(--warning)' }}>
+                      {t(lang, 'settings.adv.livlivWarning')}
+                    </div>
+                  )}
+                </div>
+              </details>
 
               <div class="card-item" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                 <div>
@@ -1160,77 +1287,57 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
                 )}
 
                 <div class="row-wrap">
-                  <div class="field-group" style={{ flex: 1 }}>
-                    <label class="field-label">{t(lang, 'settings.adv.temperature')}</label>
-                    <input
-                      type="number"
-                      class="field-input"
-                      min={0.1}
-                      max={1.5}
-                      step={0.05}
-                      value={prefs.temperature}
-                      onChange={(e) =>
-                        onUpdatePrefs({
-                          temperature: Math.max(0.1, Math.min(1.5, Number((e.target as HTMLInputElement).value) || 1.0)),
-                        })
-                      }
-                    />
-                  </div>
-                  <div class="field-group" style={{ flex: 1 }}>
-                    <label class="field-label">{t(lang, 'settings.adv.topP')}</label>
-                    <input
-                      type="number"
-                      class="field-input"
-                      min={0.5}
-                      max={1.0}
-                      step={0.05}
-                      value={prefs.topP}
-                      onChange={(e) =>
-                        onUpdatePrefs({
-                          topP: Math.max(0.5, Math.min(1.0, Number((e.target as HTMLInputElement).value) || 0.95)),
-                        })
-                      }
-                    />
-                  </div>
+                  <CommitSlider
+                    label={t(lang, 'settings.adv.temperature')}
+                    value={prefs.temperature}
+                    min={0.05}
+                    max={2}
+                    step={0.05}
+                    display={(v) => v.toFixed(2)}
+                    onCommit={(temperature) => onUpdatePrefs({ temperature })}
+                  />
+                  <CommitSlider
+                    label={t(lang, 'settings.adv.topP')}
+                    value={prefs.topP}
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    display={(v) => v.toFixed(2)}
+                    onCommit={(topP) => onUpdatePrefs({ topP })}
+                  />
                 </div>
 
                 <div class="row-wrap">
                   {!isDraftApiMode && (
-                    <div class="field-group" style={{ flex: 1 }}>
-                      <label class="field-label">{t(lang, 'settings.adv.topK')}</label>
-                      <input
-                        type="number"
-                        class="field-input"
-                        min={1}
-                        max={128}
-                        step={1}
-                        value={prefs.topK}
-                        onChange={(e) =>
-                          onUpdatePrefs({
-                            topK: Math.max(1, Math.min(128, Math.round(Number((e.target as HTMLInputElement).value) || 64))),
-                          })
-                        }
-                      />
-                    </div>
+                    <CommitSlider
+                      label={t(lang, 'settings.adv.topK')}
+                      value={prefs.topK}
+                      min={1}
+                      max={200}
+                      step={1}
+                      onCommit={(topK) => onUpdatePrefs({ topK })}
+                    />
                   )}
                   <div class="field-group" style={{ flex: 1 }}>
                     <label class="field-label">{t(lang, 'settings.adv.maxTokens')}</label>
-                    <input
-                      type="number"
-                      class="field-input"
-                      min={128}
-                      max={isDraftApiMode ? 4096 : 1024}
-                      step={64}
+                    <select
+                      class="field-select"
                       value={prefs.maxNewTokens}
                       onChange={(e) =>
-                        onUpdatePrefs({
-                          maxNewTokens: Math.max(
-                            128,
-                            Math.min(isDraftApiMode ? 4096 : 1024, Math.round(Number((e.target as HTMLInputElement).value) || 512)),
-                          ),
-                        })
+                        onUpdatePrefs({ maxNewTokens: Number((e.target as HTMLSelectElement).value) })
                       }
-                    />
+                    >
+                      {maxTokenOptions.map((value) => (
+                        <option key={value} value={value}>
+                          {value}
+                        </option>
+                      ))}
+                    </select>
+                    {effectiveMaxNewTokens !== prefs.maxNewTokens && (
+                      <div style={{ fontSize: '0.74rem', color: 'var(--warning)' }}>
+                        {t(lang, 'settings.adv.effectiveMaxTokens', { max: effectiveMaxNewTokens })}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

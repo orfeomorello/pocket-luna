@@ -6,8 +6,11 @@ import {
   DEFAULT_PREFERENCES,
   clearApiKey,
   getDefaultModelForDevice,
+  getDeviceDefaults,
   loadApiKey,
   loadPreferences,
+  resetPreferences,
+  resolveDeviceTier,
   saveApiKey,
   savePreferences,
 } from '../preferences'
@@ -76,6 +79,69 @@ describe('Preferences defaults & migrations', () => {
     expect(desk.llmDtype).toBe('q4f16')
     expect(desk.contextBudgetTokens).toBe(4096)
     expect(desk.backgroundMemoryMode).toBe('keep-alive')
+  })
+
+  it('classifies device tiers from RAM, cores and mobile flag', () => {
+    const base = { mobile: false, deviceMemoryGb: null, cores: null, hasWebGpu: true }
+    expect(resolveDeviceTier({ ...base, mobile: true, deviceMemoryGb: 4 })).toBe('low')
+    expect(resolveDeviceTier({ ...base, mobile: true, deviceMemoryGb: 8 })).toBe('mid')
+    expect(resolveDeviceTier({ ...base, deviceMemoryGb: 2 })).toBe('low')
+    expect(resolveDeviceTier({ ...base, deviceMemoryGb: 8 })).toBe('mid')
+    expect(resolveDeviceTier({ ...base, deviceMemoryGb: 16, cores: 8 })).toBe('high')
+    expect(resolveDeviceTier({ ...base, deviceMemoryGb: 16, cores: 4 })).toBe('mid')
+    expect(resolveDeviceTier(base)).toBe('high')
+  })
+
+  it('scales context budget, recent messages and reply length with the device tier', () => {
+    const low = getDeviceDefaults({
+      mobile: true,
+      deviceMemoryGb: 2,
+      cores: 4,
+      hasWebGpu: false,
+    })
+    const high = getDeviceDefaults({
+      mobile: false,
+      deviceMemoryGb: 32,
+      cores: 16,
+      hasWebGpu: true,
+    })
+    expect(low.contextBudgetTokens).toBe(2048)
+    expect(low.keepRecentMessages).toBe(6)
+    expect(low.maxNewTokens).toBe(256)
+    expect(low.backgroundMemoryMode).toBe('sleep-60s')
+    expect(high.contextBudgetTokens).toBe(4096)
+    expect(high.keepRecentMessages).toBe(16)
+    expect(high.maxNewTokens).toBe(512)
+  })
+
+  it('applies resource-aware defaults on a fresh install', () => {
+    mockStorage()
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { userAgent: 'Mozilla/5.0 (Linux; Android 13)', deviceMemory: 2, hardwareConcurrency: 4 },
+      configurable: true,
+    })
+    const loaded = loadPreferences()
+    expect(loaded.contextBudgetTokens).toBe(2048)
+    expect(loaded.keepRecentMessages).toBe(6)
+    expect(loaded.maxNewTokens).toBe(256)
+    expect(loaded.backgroundMemoryMode).toBe('sleep-60s')
+  })
+
+  it('resetPreferences applies resource defaults and keeps preserved identity fields', () => {
+    mockStorage()
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { userAgent: 'Mozilla/5.0 (Linux; Android 13)', deviceMemory: 2, hardwareConcurrency: 4 },
+      configurable: true,
+    })
+    const next = resetPreferences({
+      onboardingCompleted: true,
+      llmModelId: 'custom-model',
+    })
+    expect(next.contextBudgetTokens).toBe(2048)
+    expect(next.keepRecentMessages).toBe(6)
+    expect(next.onboardingCompleted).toBe(true)
+    expect(next.llmModelId).toBe('custom-model')
+    expect(loadPreferences().contextBudgetTokens).toBe(2048)
   })
 
   it('auto-migrates legacy v1-v8 prefs onto Gemma 4 E2B-IT 4-bit (q4f16) with Gallery defaults', () => {

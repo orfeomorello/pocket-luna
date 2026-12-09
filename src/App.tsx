@@ -31,6 +31,7 @@ import { LlmController, type LlmGenStats } from './ai/llm'
 import {
   cleanAsrTranscript,
   normalizeResponse,
+  repairPromptLeakText,
   sanitizeTextForSpeech,
   type EmotionId,
 } from './ai/responseNormalizer'
@@ -112,13 +113,18 @@ import {
 import { OnboardingMachine, type OnboardingState } from './onboarding/onboardingMachine'
 import {
   BG_AI_POST_EMOTION_DELAY_MS,
-  GPU_COOLDOWN_AFTER_GEN_MS,
-  GPU_COOLDOWN_AFTER_LOAD_MS,
-  GPU_YIELD_BEFORE_INFERENCE_MS,
   evaluateGpuGovernor,
+  getAdaptiveCooldownAfterGenMs,
+  getAdaptiveCooldownAfterLoadMs,
+  getAdaptiveYieldBeforeInferenceMs,
   getBackgroundSleepDelayMs,
   yieldFramesForGpu,
 } from './utils/gpuGovernor'
+import {
+  evaluateGpuMemoryPressure,
+  getAdaptiveMaxNewTokens,
+  type GpuMemoryPressure,
+} from './utils/gpuMemoryGuard'
 import { t } from './utils/i18n'
 import {
   clearAppPinUnlockedSession,
@@ -133,6 +139,7 @@ import {
   clearApiKeyMemoryCache,
   loadApiKey,
   loadPreferences,
+  resetPreferences,
   updatePreferences,
   type UserPreferences,
 } from './utils/preferences'
@@ -265,6 +272,24 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
   const [cacheEpoch, setCacheEpoch] = useState(1)
   const [activeDevice, setActiveDevice] = useState<'webgpu' | 'wasm'>('wasm')
   const [lastGenStats, setLastGenStats] = useState<LlmGenStats | null>(null)
+  /** Early GPU-memory warning pushed by the worker before a device loss can happen. */
+  const [gpuPressure, setGpuPressure] = useState<GpuMemoryPressure | null>(null)
+  const autoCompressedEpochRef = useRef<number | null>(null)
+  // Ref so heavy callbacks (model load, generation) can read the latest signal
+  // without being recreated on every memory update.
+  const memoryPressureLevel = gpuPressure?.level ?? 'safe'
+  const memoryPressureLevelRef = useRef(memoryPressureLevel)
+  memoryPressureLevelRef.current = memoryPressureLevel
+  // Tighten compaction *before* memory pressure becomes critical, while the user
+  // can still have a normal reply instead of a dead WebGPU session.
+  const effectiveCompactThreshold = Math.min(
+    prefs.compactThreshold,
+    gpuPressure?.recommendedCompactThreshold ?? 1,
+  )
+  const effectiveMaxNewTokens = getAdaptiveMaxNewTokens(
+    prefs.maxNewTokens || 512,
+    memoryPressureLevel,
+  )
   const [initialBootPending, setInitialBootPending] = useState(true)
   const [isGenerating, setIsGenerating] = useState(false)
   const [isBgAiBusy, setIsBgAiBusy] = useState(false)
@@ -373,6 +398,8 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
     if (capabilities?.isMobile) return true
     return isMobileDevice()
   }, [capabilities?.isMobile])
+  const constrainedDeviceRef = useRef(constrainedDevice)
+  constrainedDeviceRef.current = constrainedDevice
 
   const gpuDecision = useMemo(
     () =>
@@ -436,7 +463,12 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
         if (activeBgTasksRef.current === 0) {
           setIsBgAiBusy(false)
           if (usingLocalGpu) {
-            triggerGpuCooldown(GPU_COOLDOWN_AFTER_GEN_MS)
+            triggerGpuCooldown(
+              getAdaptiveCooldownAfterGenMs(
+                memoryPressureLevelRef.current,
+                constrainedDeviceRef.current,
+              ),
+            )
           }
         }
       }
@@ -544,9 +576,9 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
     assemblerRef.current?.updateConfig({
       budgetTokens: prefs.contextBudgetTokens,
       keepRecentMessages: prefs.keepRecentMessages,
-      compactThreshold: prefs.compactThreshold,
+      compactThreshold: effectiveCompactThreshold,
     })
-  }, [prefs.compactThreshold, prefs.contextBudgetTokens, prefs.keepRecentMessages])
+  }, [effectiveCompactThreshold, prefs.contextBudgetTokens, prefs.keepRecentMessages])
 
   // Apply theme to document root
   useEffect(() => {
@@ -920,7 +952,12 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
       // On initial cached boot WebGL2 is not even mounted yet, so start loading immediately without waiting on rAF!
       characterAdapter.setPerformanceMode?.('suspended')
       if (!opts?.isCachedBoot || opts?.isWakeFromSleep) {
-        await yieldFramesForGpu(GPU_YIELD_BEFORE_INFERENCE_MS)
+        await yieldFramesForGpu(
+          getAdaptiveYieldBeforeInferenceMs(
+            memoryPressureLevelRef.current,
+            constrainedDeviceRef.current,
+          ),
+        )
       }
 
       let clearedInitialBootForNetwork = false
@@ -961,10 +998,21 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
 
         // Let WebGPU shader compilation & buffer uploads drain before mounting/resuming WebGL2
         await new Promise<void>((resolve) => {
-          window.setTimeout(resolve, GPU_COOLDOWN_AFTER_LOAD_MS)
+          window.setTimeout(
+            resolve,
+            getAdaptiveCooldownAfterLoadMs(
+              memoryPressureLevelRef.current,
+              constrainedDeviceRef.current,
+            ),
+          )
         })
         setInitialBootPending(false)
-        triggerGpuCooldown(GPU_COOLDOWN_AFTER_GEN_MS)
+        triggerGpuCooldown(
+          getAdaptiveCooldownAfterGenMs(
+            memoryPressureLevelRef.current,
+            constrainedDeviceRef.current,
+          ),
+        )
         await refreshComponentsAndStorage()
 
         if (act4) {
@@ -1358,6 +1406,26 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
     setPrefs(next)
   }, [])
 
+  // Full reset, but keep identity/onboarding/model-cache state so the user is
+  // not forced through onboarding or a multi-GB re-download by mistake.
+  const handleResetPrefs = useCallback(() => {
+    const current = prefsRef.current
+    setPrefs(
+      resetPreferences({
+        onboardingCompleted: current.onboardingCompleted,
+        modelCacheMarkers: current.modelCacheMarkers,
+        activeCharacterId: current.activeCharacterId,
+        llmProvider: current.llmProvider,
+        apiPreset: current.apiPreset,
+        apiBaseUrl: current.apiBaseUrl,
+        apiModel: current.apiModel,
+        preferredDevice: current.preferredDevice,
+        llmModelId: current.llmModelId,
+        llmDtype: current.llmDtype,
+      }),
+    )
+  }, [])
+
   const addBondPoints = useCallback(
     (delta: number) => {
       if (isAnonymousChat || delta <= 0) return
@@ -1623,6 +1691,10 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
       setPrefs((prev) =>
         prev.preferredDevice === device ? prev : { ...prev, preferredDevice: device },
       )
+    }
+    llm.onMemoryPressure = (pressure) => {
+      setGpuPressure(pressure)
+      if (pressure.level !== 'critical') autoCompressedEpochRef.current = null
     }
   }, [])
 
@@ -2073,7 +2145,10 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
 
         const runGen = async () =>
           llmRef.current!.generate(assembled.messages, {
-            maxNewTokens: currentPrefs.maxNewTokens || 512,
+            maxNewTokens: getAdaptiveMaxNewTokens(
+              currentPrefs.maxNewTokens || 512,
+              memoryPressureLevelRef.current,
+            ),
             stream: true,
             cacheEpoch: assembled.cacheEpoch,
             imageMessageId: images ? userMessageId : undefined,
@@ -2101,7 +2176,18 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
         let normalized = normalizeResponse(gen.text, l0)
 
         // An empty reply already falls back to the local greeting below; regenerating it
-        // pays a second full TTFT for no benefit. Prompt leaks still deserve a retry.
+        // pays a second full TTFT for no benefit. A prompt leak can often be repaired
+        // deterministically by keeping the text before the leak — no second prefill.
+        if (normalized.reason === 'prompt_leak' && !gen.aborted) {
+          const repaired = repairPromptLeakText(gen.text, l0)
+          if (repaired) {
+            const fixed = normalizeResponse(repaired, l0)
+            if (!fixed.needsRegenerate) {
+              normalized = fixed
+              streamingChannelRef.current!.set('')
+            }
+          }
+        }
         if (normalized.needsRegenerate && normalized.reason !== 'empty' && !gen.aborted) {
           gen = await runGen()
           if (!isCurrentSession()) return
@@ -2139,7 +2225,12 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
         setEmotion(replyEmotion)
         setIsGenerating(false)
         // Non-blocking cooldown only defers particles/CSS effects (0 ms delay for reply & expression!)
-        triggerGpuCooldown(GPU_COOLDOWN_AFTER_GEN_MS)
+        triggerGpuCooldown(
+          getAdaptiveCooldownAfterGenMs(
+            memoryPressureLevelRef.current,
+            constrainedDeviceRef.current,
+          ),
+        )
         characterAdapter.setPerformanceMode?.(constrainedDevice ? 'eco' : 'full', {
           targetFps: constrainedDevice ? 30 : 60,
           autonomousIdle: true,
@@ -2723,7 +2814,7 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
             l3Tokens: newL3,
             totalTokens,
             utilization,
-            shouldCompact: utilization >= currentPrefs.compactThreshold,
+            shouldCompact: utilization >= effectiveCompactThreshold,
           }
         })
       }
@@ -2740,7 +2831,34 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
       setIsGenerating(false)
       setStatus('ready')
     }
-  }, [cancelDeferredBackgroundAi, conversationId, isAnonymousChat])
+  }, [cancelDeferredBackgroundAi, conversationId, effectiveCompactThreshold, isAnonymousChat])
+
+  // Countermeasure while there is still time: when the predictive guard reports
+  // critical memory, compact the oldest turns once instead of waiting for the
+  // GPU device to die mid-generation.
+  useEffect(() => {
+    if (
+      gpuPressure?.level === 'critical' &&
+      !isApiMode &&
+      !isGenerating &&
+      onboardingState.llmReady &&
+      prefs.contextCompressionEnabled &&
+      conversationId &&
+      autoCompressedEpochRef.current === null
+    ) {
+      autoCompressedEpochRef.current = cacheEpoch
+      void handleManualCompressContext()
+    }
+  }, [
+    cacheEpoch,
+    conversationId,
+    gpuPressure,
+    handleManualCompressContext,
+    isApiMode,
+    isGenerating,
+    onboardingState.llmReady,
+    prefs.contextCompressionEnabled,
+  ])
 
   const handleDownloadComponent = useCallback(
     async (id: ComponentId) => {
@@ -2857,13 +2975,15 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
   const showContextMeter =
     !isAnonymousChat &&
     contextBudget !== null &&
-    (contextBudget.utilization >= 0.55 || generationPhase === 'compressing')
+    (contextBudget.utilization >= 0.55 ||
+      memoryPressureLevel !== 'safe' ||
+      generationPhase === 'compressing')
   const canManualCompress =
     prefs.contextCompressionEnabled &&
     onboardingState.llmReady &&
     !isGenerating &&
     contextBudget !== null &&
-    contextBudget.utilization >= 0.65
+    contextBudget.utilization >= Math.min(0.65, effectiveCompactThreshold)
 
   return (
     <div
@@ -2982,15 +3102,33 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
           />
 
           {showContextMeter && (
-            <div class="context-meter-bar" role="status">
-              <span class="context-meter-label">
+            <div
+              class="context-meter-bar"
+              role="status"
+              title={
+                gpuPressure
+                  ? t(prefs.language, 'chat.gpuMemoryDetails', {
+                      kvMb: Math.round(gpuPressure.kvBytes / (1024 * 1024)),
+                      budgetMb: Math.round(gpuPressure.budgetBytes / (1024 * 1024)),
+                      limit: gpuPressure.tokenLimit,
+                    })
+                  : undefined
+              }
+            >
+              <span
+                class={`context-meter-label${memoryPressureLevel !== 'safe' && generationPhase !== 'compressing' ? ' warn' : ''}`}
+              >
                 {generationPhase === 'compressing'
                   ? t(prefs.language, 'chat.compressingContext')
-                  : t(prefs.language, 'chat.contextUsage', { percent: contextPercent })}
+                  : memoryPressureLevel === 'critical'
+                    ? t(prefs.language, 'chat.gpuMemoryCritical')
+                    : memoryPressureLevel === 'warning'
+                      ? t(prefs.language, 'chat.gpuMemoryWarning')
+                      : t(prefs.language, 'chat.contextUsage', { percent: contextPercent })}
               </span>
               <span class="context-meter-track" aria-hidden="true">
                 <span
-                  class={`context-meter-fill${contextPercent >= 75 ? ' warn' : ''}`}
+                  class={`context-meter-fill${contextPercent >= 75 || memoryPressureLevel !== 'safe' ? ' warn' : ''}`}
                   style={{ width: `${contextPercent}%` }}
                 />
               </span>
@@ -3240,6 +3378,8 @@ function UnlockedApp({ onLockNow }: { onLockNow: () => void }) {
             }}
             onClose={() => setSettingsOpen(false)}
             onUpdatePrefs={handleUpdatePrefs}
+            effectiveMaxNewTokens={effectiveMaxNewTokens}
+            onResetPrefs={handleResetPrefs}
             onOpenCharacter={() => {
               setSettingsOpen(false)
               setCharacterModalOpen(true)

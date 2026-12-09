@@ -32,6 +32,28 @@ describe('TokenCounter', () => {
     expect(tc.count(text)).toBe(Math.ceil(text.length / CHARS_PER_TOKEN_FALLBACK))
   })
 
+  it('memoizes repeated strings so long chats never re-tokenize the same history', () => {
+    const tc = new TokenCounter()
+    let calls = 0
+    tc.init({
+      encode: (text: string) => {
+        calls++
+        return Array.from({ length: text.length }, (_, i) => i)
+      },
+    })
+    const history = 'Messaggio lungo ripetuto a ogni turno della conversazione'
+    expect(tc.count(history)).toBe(history.length)
+    expect(tc.count(history)).toBe(history.length)
+    expect(tc.countMessages([{ role: 'user', content: history }])).toBe(
+      history.length + DEFAULT_MESSAGE_OVERHEAD,
+    )
+    expect(calls).toBe(1)
+
+    tc.clearCache()
+    tc.count(history)
+    expect(calls).toBe(2)
+  })
+
   it('adds DEFAULT_MESSAGE_OVERHEAD (4) per message in countMessages', () => {
     const tc = new TokenCounter()
     tc.init({

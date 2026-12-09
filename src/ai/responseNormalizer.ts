@@ -262,6 +262,35 @@ function truncateDegenerateRepetition(input: string): string {
   return kept.join(' ').trim()
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Deterministic repair for a prompt leak: keep everything the model said
+ * BEFORE it started regurgitating the system prompt. This avoids paying a
+ * second full prefill (+TTFT) just to regenerate a reply we can already fix.
+ */
+export function repairPromptLeakText(rawText: string, systemPromptL0: string): string | null {
+  if (!rawText || systemPromptL0.trim().length < 24) return null
+  const candidates: string[] = []
+  const sample = systemPromptL0.trim().slice(0, 80)
+  if (sample.length >= 24) candidates.push(sample)
+  for (const sentence of systemPromptL0.split(/[.!?\n]+/)) {
+    const trimmed = sentence.trim()
+    if (trimmed.length > 25) candidates.push(trimmed)
+  }
+
+  let cutAt = -1
+  for (const candidate of candidates) {
+    const index = rawText.search(new RegExp(escapeRegExp(candidate), 'i'))
+    if (index >= 0 && (cutAt === -1 || index < cutAt)) cutAt = index
+  }
+  if (cutAt <= 0) return null
+  const prefix = rawText.slice(0, cutAt).trim()
+  return prefix.length >= 2 ? prefix : null
+}
+
 function isPromptLeak(text: string, systemPromptL0: string): boolean {
   const normalizedText = text.toLowerCase().trim()
   const normalizedPrompt = systemPromptL0.toLowerCase().trim()

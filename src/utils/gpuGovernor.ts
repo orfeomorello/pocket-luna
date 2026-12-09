@@ -10,6 +10,7 @@
  *   - Hidden browser tabs & WebGL context loss recovery
  */
 
+import type { GpuMemoryLevel } from './gpuMemoryGuard'
 import type { BackgroundMemoryMode } from './preferences'
 
 export type StagePerformanceMode = 'full' | 'eco' | 'suspended'
@@ -71,6 +72,33 @@ export const GPU_COOLDOWN_AFTER_GEN_MS = 120
 
 /** Wait after a reply so the user sees the full emotion & speech reaction before background AI runs. */
 export const BG_AI_POST_EMOTION_DELAY_MS = 3000
+
+/**
+ * Adaptive GPU settle delays. The fixed constants are the safe worst case used
+ * whenever memory is under pressure. When the predictive guard reports `safe`,
+ * we can skip part of the wait (fewer idle frames between turns) without
+ * risking a WebGL/WebGPU contention crash.
+ */
+export function getAdaptiveYieldBeforeInferenceMs(
+  level: GpuMemoryLevel,
+  constrained: boolean,
+): number {
+  return level === 'safe' ? (constrained ? 40 : 24) : GPU_YIELD_BEFORE_INFERENCE_MS
+}
+
+export function getAdaptiveCooldownAfterGenMs(
+  level: GpuMemoryLevel,
+  constrained: boolean,
+): number {
+  return level === 'safe' ? (constrained ? 80 : 60) : GPU_COOLDOWN_AFTER_GEN_MS
+}
+
+export function getAdaptiveCooldownAfterLoadMs(
+  level: GpuMemoryLevel,
+  constrained: boolean,
+): number {
+  return level === 'safe' ? (constrained ? 260 : 180) : GPU_COOLDOWN_AFTER_LOAD_MS
+}
 
 /**
  * Returns how long to wait after the tab goes to background before unloading the

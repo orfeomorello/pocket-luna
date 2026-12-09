@@ -1,5 +1,4 @@
 export const CONTEXT_BUDGET_TOKENS = 2048
-export const CONTEXT_HARD_CAP_TOKENS = 3072
 export const COMPACT_THRESHOLD = 0.75
 export const KEEP_RECENT_MESSAGES = 12
 export const KEEP_SYSTEM_MESSAGES = true

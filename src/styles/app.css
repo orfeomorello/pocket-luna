@@ -1871,6 +1871,50 @@ select:focus-visible {
   resize: vertical;
 }
 
+/* Touch-friendly range controls: commit on release, not on every pointer move. */
+.field-range {
+  width: 100%;
+  min-height: 28px;
+  accent-color: var(--accent);
+  touch-action: pan-y;
+  cursor: pointer;
+}
+
+/* Collapsible settings groups (native <details>, keyboard & screen-reader friendly). */
+.settings-section {
+  border-top: 1px solid var(--border-soft);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-section > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  min-height: 28px;
+}
+
+.settings-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-section > summary::before {
+  content: '▸';
+  color: var(--accent);
+  transition: transform 0.15s ease;
+}
+
+.settings-section[open] > summary::before {
+  transform: rotate(90deg);
+}
+
 .card-item {
   padding: 12px;
   border-radius: 14px;
@@ -2510,6 +2554,10 @@ select:focus-visible {
   white-space: nowrap;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.context-meter-label.warn {
+  color: var(--warning, #f59e0b);
 }
 
 .context-meter-track {

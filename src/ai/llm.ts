@@ -11,6 +11,7 @@ import type {
   LlmWorkerOutbound,
   WorkerImageInput,
 } from '../worker/llm.worker'
+import type { GpuMemoryPressure } from '../utils/gpuMemoryGuard'
 
 export type { LlmGenStats, OpenAiApiConfig }
 
@@ -86,6 +87,8 @@ export class LlmController {
   private loadedModelKey = ''
   /** Called when the worker switches device (e.g. WebGPU -> WASM fallback). */
   onDeviceChange: ((device: LlmDevice) => void) | null = null
+  /** Early warning from the predictive GPU-memory guard (no request attached). */
+  onMemoryPressure: ((pressure: GpuMemoryPressure) => void) | null = null
   private pending = new Map<string, PendingRequest<unknown>>()
   private progressAggregator = new ProgressAggregator()
   private activeGenerateId: string | null = null
@@ -506,6 +509,18 @@ export class LlmController {
   }
 
   private handleWorkerMessage(msg: LlmWorkerOutbound): void {
+    // Unsolicited signal: it must not be swallowed by the pending-request map.
+    if (msg.type === 'kv_pressure') {
+      this.onMemoryPressure?.(msg.pressure)
+      return
+    }
+    if (msg.type === 'device_changed') {
+      if (msg.device !== this.activeDevice) {
+        this.activeDevice = msg.device
+        this.onDeviceChange?.(msg.device)
+      }
+      return
+    }
     const req = this.pending.get(msg.requestId)
     if (!req) return
 

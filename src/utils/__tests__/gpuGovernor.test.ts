@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   evaluateGpuGovernor,
+  getAdaptiveCooldownAfterGenMs,
+  getAdaptiveCooldownAfterLoadMs,
+  getAdaptiveYieldBeforeInferenceMs,
   getBackgroundSleepDelayMs,
   yieldFramesForGpu,
   type GpuGovernorInput,
@@ -157,6 +160,18 @@ describe('evaluateGpuGovernor', () => {
       globalThis.requestAnimationFrame = origRaf
       globalThis.cancelAnimationFrame = origCancel
     }
+  })
+
+  it('shortens GPU settle delays only when memory pressure is safe', () => {
+    expect(getAdaptiveYieldBeforeInferenceMs('safe', false)).toBeLessThan(
+      getAdaptiveYieldBeforeInferenceMs('warning', false),
+    )
+    expect(getAdaptiveYieldBeforeInferenceMs('safe', true)).toBe(40)
+    expect(getAdaptiveCooldownAfterGenMs('safe', false)).toBe(60)
+    expect(getAdaptiveCooldownAfterLoadMs('safe', true)).toBeLessThan(
+      getAdaptiveCooldownAfterLoadMs('critical', true),
+    )
+    expect(getAdaptiveCooldownAfterGenMs('critical', true)).toBe(120)
   })
 
   it('maps backgroundMemoryMode to expected auto-sleep delays', () => {

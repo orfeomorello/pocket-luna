@@ -20,12 +20,29 @@ import { createOpfsModelCache } from '../ai/modelCache'
 import {
   SessionLoadCoordinator,
   extractOnnxSessionGroup,
+  getSessionGcYieldMs,
   isLargeModelOnnxSession,
 } from '../ai/sessionLoadCoordinator'
-import { createMobileSafeWebGpuSessionOptions } from '../ai/webgpuCompat'
+import {
+  createMobileSafeWebGpuSessionOptions,
+  isWebGpuDeviceLost,
+} from '../ai/webgpuCompat'
+import {
+  DEFAULT_KV_LAYOUT,
+  evaluateGpuMemoryPressure,
+  getGpuMemoryCapabilities,
+  isGpuMemoryFailure,
+  kvLayoutFromModelConfig,
+  type GpuMemoryPressure,
+  type KvCacheLayout,
+} from '../utils/gpuMemoryGuard'
 import type { LlmDtype } from '../utils/preferences'
+import { isMobileDevice } from '../utils/storage'
 
 export type LlmDevice = 'webgpu' | 'wasm'
+
+/** ~20 Hz streamed text updates (was 85 ms / ~12 Hz). UI re-renders stay isolated. */
+const STREAM_POST_INTERVAL_MS = 50
 
 export interface LlmGenStats {
   ttftMs: number
@@ -129,6 +146,15 @@ export type LlmWorkerOutbound =
       stats?: LlmGenStats
     }
   | {
+      type: 'kv_pressure'
+      requestId: string
+      pressure: GpuMemoryPressure
+    }
+  | {
+      type: 'device_changed'
+      device: LlmDevice
+    }
+  | {
       type: 'tokens_count'
       requestId: string
       count: number
@@ -175,7 +201,11 @@ function normalizeWeightFileName(urlOrPath: string): string {
 
 // Serialize ONNX session loading (largest-first, 1 session at a time) so mobile devices
 // never hold all 4 Gemma 4 sessions (~3.4 GB) in JS Uint8Array RAM simultaneously.
-const sessionCoordinator = new SessionLoadCoordinator({ batchWindowMs: 40, gcYieldMs: 150 })
+// GC pause is 150 ms on low-RAM/mobile, 40 ms on desktop (~330 ms faster cached boot).
+const sessionCoordinator = new SessionLoadCoordinator({
+  batchWindowMs: 40,
+  gcYieldMs: getSessionGcYieldMs(isMobileDevice()),
+})
 
 // Wrap InferenceSession.create once so each model session explicitly frees its multi-GB
 // externalData Uint8Array references and lets V8/Android GC sweep before the next session loads.
@@ -277,6 +307,22 @@ let cachedImages: { messageId: string; rawImages: RawImage[]; epoch: number } | 
 // Keep KV-cache across text-only turns in the same cacheEpoch using incremental delta prefill
 let kvCacheState: KvCacheEntry | null = null
 let kvCacheDisabledForSession = false
+// Predictive memory guard: real layout from model.config + budget from device capabilities.
+let kvLayout: KvCacheLayout = { ...DEFAULT_KV_LAYOUT }
+let gpuBudgetBytes = 640 * 1024 * 1024
+const gpuCapabilitiesPromise = getGpuMemoryCapabilities()
+
+function reportGpuPressure(requestId: string, kvTokens: number): GpuMemoryPressure {
+  const pressure = evaluateGpuMemoryPressure({
+    device: activeDevice,
+    budgetBytes: gpuBudgetBytes,
+    kvTokens,
+    layout: kvLayout,
+  })
+  post({ type: 'kv_pressure', requestId, pressure })
+  return pressure
+}
+
 let lastLoadConfig: {
   modelId: string
   dtype: LlmDtype
@@ -293,11 +339,6 @@ function clearKvCache(): void {
       // Ignore disposal errors
     }
   }
-}
-
-function isGpuDeviceLostError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase()
-  return msg.includes('device') && msg.includes('lost')
 }
 
 let stoppingCriteria: InterruptableStoppingCriteria | null = null
@@ -499,6 +540,9 @@ async function loadModelOnDevice(
     progress_callback: progressCallback,
     ...(sessionOptions ? { session_options: sessionOptions } : {}),
   })
+  // Use the real KV layout instead of the conservative fallback for the guard.
+  kvLayout = kvLayoutFromModelConfig((model as { config?: unknown } | null)?.config)
+  gpuBudgetBytes = (await gpuCapabilitiesPromise).budgetBytes
 }
 
 function isNetworkError(msg: string): boolean {
@@ -636,6 +680,23 @@ async function runGenerationInner(params: {
 }): Promise<{ text: string; aborted: boolean; stats: LlmGenStats }> {
   if (!model || !processor) {
     throw new Error('Model not loaded')
+  }
+
+  // Proactive recovery: `GPUDevice.lost` resolves when the browser is about to
+  // kill the GPU process, well before ONNX Runtime fails to read a buffer back.
+  // Restart on WASM now instead of waiting for the fatal `mapAsync` error.
+  if (activeDevice === 'webgpu' && isWebGpuDeviceLost() && lastLoadConfig) {
+    clearKvCache()
+    kvCacheDisabledForSession = true
+    await disposeModel()
+    const cfg = lastLoadConfig
+    await loadModelOnDevice(params.requestId, cfg.modelId, cfg.dtype, 'wasm')
+    activeDevice = 'wasm'
+    loadedKey = `${cfg.modelId}:${cfg.dtype}:wasm`
+    lastLoadConfig = { ...cfg, device: 'wasm' }
+    // Never post `loaded` with a generate requestId: that would resolve the
+    // in-flight generate promise with a device string instead of its result.
+    post({ type: 'device_changed', device: 'wasm' })
   }
 
   aborted = false
@@ -814,7 +875,7 @@ async function runGenerationInner(params: {
               firstTokenAt = now
             }
             streamedText += tokenText
-            if (now - lastStreamPostAt >= 85) {
+            if (now - lastStreamPostAt >= STREAM_POST_INTERVAL_MS) {
               lastStreamPostAt = now
               const clean = stripThinkingBlocks(streamedText)
               if (clean.length > 0) {
@@ -872,7 +933,7 @@ async function runGenerationInner(params: {
   try {
     outputs = await model.generate(generateOpts)
   } catch (err) {
-    if (isGpuDeviceLostError(err) && lastLoadConfig) {
+    if (isGpuMemoryFailure(err) && lastLoadConfig) {
       const wasIncremental = kvCacheHit
       clearKvCache()
       kvCacheDisabledForSession = true
@@ -898,7 +959,7 @@ async function runGenerationInner(params: {
         generateOpts = buildGenerateOpts(inputs, false, false, streamer)
         outputs = await model.generate(generateOpts)
       } catch (retryErr) {
-        if (isGpuDeviceLostError(retryErr)) {
+        if (isGpuMemoryFailure(retryErr)) {
           throw new Error(
             'GPU WebGPU persa durante la generazione (memoria GPU insufficiente o driver riavviato). Prova a passare a WASM nelle Impostazioni.',
           )
@@ -922,10 +983,13 @@ async function runGenerationInner(params: {
   const sequences = outputs?.sequences ?? outputs
   const promptLen = inputs.input_ids?.dims?.at(-1) ?? 0
   const generatedTokensSlice = sequences.slice(null, [promptLen, null])
-  const decoded: string[] = processor.batch_decode(generatedTokensSlice, {
+  // TextStreamer already decoded every visible token while generating. Reusing
+  // that text avoids a full second batch_decode pass on long replies.
+  const streamedFinal = params.stream && !aborted && streamedText ? stripThinkingBlocks(streamedText) : ''
+  const decoded = streamedFinal ? null : processor.batch_decode(generatedTokensSlice, {
     skip_special_tokens: true,
   })
-  const finalText = stripThinkingBlocks(decoded[0] ?? streamedText)
+  const finalText = streamedFinal || stripThinkingBlocks(decoded?.[0] ?? '')
 
   if (canUseKvCache && !aborted && outputs?.past_key_values && sequences?.data) {
     const seqIds = Array.from(sequences.data as ArrayLike<number | bigint>, (v) => BigInt(v))
@@ -972,6 +1036,13 @@ async function runGenerationInner(params: {
       clearKvCache()
     }
   } else if (!isUtilityCall && (!canUseKvCache || aborted)) {
+    clearKvCache()
+  }
+
+  // Predictive guard: warn the UI while there is still time to compact, and
+  // release the preserved KV buffers *before* the GPU device is exhausted.
+  const pressure = reportGpuPressure(params.requestId, kvCacheState?.pastLength ?? 0)
+  if (pressure.dropKvCache) {
     clearKvCache()
   }
 

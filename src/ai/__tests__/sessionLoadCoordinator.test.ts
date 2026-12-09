@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   SessionLoadCoordinator,
   extractOnnxSessionGroup,
+  getSessionGcYieldMs,
   getSessionGroupPriority,
   isLargeModelOnnxSession,
 } from '../sessionLoadCoordinator'
@@ -33,6 +34,12 @@ describe('SessionLoadCoordinator', () => {
         'https://huggingface.co/onnx-community/gemma-4-E2B-it-ONNX/resolve/main/config.json',
       ),
     ).toBeNull()
+  })
+
+  it('uses a shorter GC pause between sessions on desktop than on mobile', () => {
+    expect(getSessionGcYieldMs(true)).toBe(150)
+    expect(getSessionGcYieldMs(false)).toBe(40)
+    expect(getSessionGcYieldMs(false)).toBeLessThan(getSessionGcYieldMs(true))
   })
 
   it('prioritizes largest sessions first to minimize unified RAM peak on mobile', () => {
